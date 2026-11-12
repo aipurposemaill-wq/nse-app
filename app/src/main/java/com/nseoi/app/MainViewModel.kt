@@ -66,8 +66,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     )
 
     private fun startLoop() {
-        loop?.cancel()
+        val old = loop
+        old?.cancel()
         loop = viewModelScope.launch {
+            old?.join()
             var first = true
             while (isActive) {
                 val s = _state.value.settings
@@ -86,9 +88,27 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { refreshAll() }
     }
 
+    fun setInstruments(tokens: List<String>) {
+        val text = tokens.joinToString(", ")
+        prefs.edit().putString("instruments", text).apply()
+        val keep = try {
+            parseInstrumentList(text).map { it.key }.toSet()
+        } catch (e: IllegalArgumentException) {
+            emptySet()
+        }
+        _state.update { st ->
+            st.copy(
+                settings = st.settings.copy(instruments = text),
+                results = st.results.filter { it.key in keep },
+                errors = st.errors.filterKeys { it in keep },
+            )
+        }
+        startLoop()
+    }
+
     fun applySettings(s: AppSettings): String? {
         try {
-            parseInstrumentList(s.instruments)
+            if (s.instruments.isNotBlank()) parseInstrumentList(s.instruments)
         } catch (e: IllegalArgumentException) {
             return e.message ?: "Invalid instruments"
         }
@@ -108,6 +128,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (!refreshLock.tryLock()) return
         try {
             val settings = _state.value.settings
+            if (settings.instruments.isBlank()) {
+                _state.update { it.copy(results = emptyList(), errors = emptyMap(), status = "Select instruments", loading = false) }
+                return
+            }
             val specs = try {
                 parseInstrumentList(settings.instruments)
             } catch (e: IllegalArgumentException) {

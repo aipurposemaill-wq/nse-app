@@ -43,6 +43,8 @@ data class Analysis(
     val setup: SetupResult,
     val breadth: Breadth? = null,
     val breadthNote: String? = null,
+    val ceCuts: List<StrikeRank> = emptyList(),
+    val peCuts: List<StrikeRank> = emptyList(),
 ) {
     val key: String get() = spec.key
     val label: String get() = spec.symbol
@@ -93,6 +95,14 @@ fun topByChangeOi(rows: List<StrikeRow>, ce: Boolean, n: Int = 3): List<StrikeRa
         if (l == null || l.chgOi <= 0) null
         else StrikeRank(r.strike, l.chgOi, l.oi, l.priceChg, classifyFlow(l.chgOi, l.priceChg))
     }.sortedByDescending { it.changeOi }.take(n)
+
+/** Top-n strikes by NEGATIVE change-in-OI (reductions), most negative first. */
+fun topByNegativeChangeOi(rows: List<StrikeRow>, ce: Boolean, n: Int = 3): List<StrikeRank> =
+    rows.mapNotNull { r ->
+        val l = legOf(r, ce)
+        if (l == null || l.chgOi >= 0) null
+        else StrikeRank(r.strike, l.chgOi, l.oi, l.priceChg, classifyFlow(l.chgOi, l.priceChg))
+    }.sortedBy { it.changeOi }.take(n)
 
 fun topByOi(rows: List<StrikeRow>, ce: Boolean, n: Int = 3): List<Pair<Double, Double>> =
     rows.mapNotNull { r ->
@@ -219,6 +229,8 @@ fun analyze(snapshot: Snapshot, prevPcr: Double?): Analysis {
         resistances = topByOi(rows, true),
         ceAdds = topByChangeOi(rows, true),
         peAdds = topByChangeOi(rows, false),
+        ceCuts = topByNegativeChangeOi(rows, true),
+        peCuts = topByNegativeChangeOi(rows, false),
         setup = setup,
     )
 }

@@ -11,6 +11,7 @@ import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
 import java.io.IOException
@@ -112,7 +113,12 @@ class NseClient {
                 val body = result.second
                 if (code == 200) {
                     try {
-                        return@withLock JSONObject(body)
+                        val trimmed = body.trim()
+                        return@withLock if (trimmed.startsWith("[")) {
+                            JSONObject().put("data", JSONArray(trimmed))
+                        } else {
+                            JSONObject(trimmed)
+                        }
                     } catch (e: JSONException) {
                         last = "Non-JSON response (possible bot block)"
                         safeWarmUp()
@@ -159,16 +165,41 @@ class NseClient {
         return parseChain(payload, spec, expiry, expiries, local)
     }
 
+    /**
+     * Advances / declines / unchanged for an index.
+     * 1) Live market data behind NSE's live-equity-market page (index tracker API)
+     * 2) Pre-open page API (NIFTY 50 / NIFTY BANK only, pre-open session numbers)
+     */
     suspend fun getBreadth(symbol: String): Breadth? {
         val indexName = BREADTH_INDEX_NAMES[symbol] ?: return null
-        val json = getJson("/api/equity-stockIndices", mapOf("index" to indexName))
-        val adv = json.optJSONObject("advance")
-            ?: throw NseException("No 'advance' field in NSE reply. Keys: ${json.keys().asSequence().take(8).toList()}")
-        return Breadth(
-            num(adv.opt("advances")).toInt(),
-            num(adv.opt("declines")).toInt(),
-            num(adv.opt("unchanged")).toInt(),
-        )
+        val errors = mutableListOf<String>()
+
+        for (fn in listOf("getIndexData", "getConstituents")) {
+            try {
+                val json = getJson(
+                    "/api/NextApi/apiClient/indexTrackerApi",
+                    mapOf("functionName" to fn, "index" to indexName),
+                )
+                breadthFrom(json, "Live market")?.let { return it }
+                errors.add("$fn: no advance/decline data")
+            } catch (e: NseException) {
+                errors.add("$fn: ${e.message}")
+            }
+        }
+
+        PRE_OPEN_CATEGORIES[symbol]?.let { category ->
+            try {
+                val json = getJson(
+                    "/api/NextApi/apiClient/cmPreOpenApi",
+                    mapOf("functionName" to "getPreOpenData", "category" to category, "symbol" to ""),
+                )
+                breadthFrom(json, "Pre-open session")?.let { return it }
+                errors.add("pre-open: no advance/decline data")
+            } catch (e: NseException) {
+                errors.add("pre-open: ${e.message}")
+            }
+        }
+        throw NseException(errors.joinToString(" | "))
     }
 }
 
@@ -245,4 +276,71 @@ fun parseChain(
     rows.sortBy { it.strike }
     val ts = records.optString("timestamp", "").ifEmpty { local.toString() }
     return Snapshot(spec, expiry, expiries, underlying, ts, local, rows)
+}
+
+private val PRE_OPEN_CATEGORIES = mapOf("NIFTY" to "NIFTY 50", "BANKNIFTY" to "NIFTY BANK")
+private val CHANGE_NAMES = setOf("pchange", "perchange", "percentchange", "pchangepercent")
+
+private fun toD(v: Any?): Double? = when (v) {
+    is Number -> v.toDouble()
+    is String -> v.replace(",", "").trim().toDoubleOrNull()
+    else -> null
+}
+
+/** Finds the first numeric value stored under any of the given key names, at any depth. */
+private fun findNumber(node: Any?, names: Set<String>): Double? {
+    when (node) {
+        is JSONObject -> {
+            for (k in node.keys()) {
+                if (k.lowercase() in names) {
+                    val d = toD(node.opt(k))
+                    if (d != null) return d
+                }
+                val inner = findNumber(node.opt(k), names)
+                if (inner != null) return inner
+            }
+        }
+        is JSONArray -> {
+            for (i in 0 until node.length()) {
+                val inner = findNumber(node.opt(i), names)
+                if (inner != null) return inner
+            }
+        }
+    }
+    return null
+}
+
+private fun largestArray(root: Any?): JSONArray? {
+    var best: JSONArray? = null
+    fun visit(n: Any?) {
+        if (n is JSONArray) {
+            if (n.length() > (best?.length() ?: 0)) best = n
+            for (i in 0 until n.length()) visit(n.opt(i))
+        } else if (n is JSONObject) {
+            for (k in n.keys()) visit(n.opt(k))
+        }
+    }
+    visit(root)
+    return best
+}
+
+private fun breadthFrom(json: JSONObject, source: String): Breadth? {
+    val adv = findNumber(json, setOf("advances", "advance", "advancing"))
+    val dec = findNumber(json, setOf("declines", "decline", "declining"))
+    if (adv != null && dec != null) {
+        val unch = findNumber(json, setOf("unchanged")) ?: 0.0
+        return Breadth(adv.toInt(), dec.toInt(), unch.toInt(), source)
+    }
+    val arr = largestArray(json) ?: return null
+    var a = 0
+    var d = 0
+    var u = 0
+    var counted = 0
+    for (i in 0 until arr.length()) {
+        val item = arr.optJSONObject(i) ?: continue
+        val c = findNumber(item, CHANGE_NAMES) ?: continue
+        counted++
+        if (c > 0) a++ else if (c < 0) d++ else u++
+    }
+    return if (counted >= 2) Breadth(a, d, u, "$source (counted from $counted stocks)") else null
 }

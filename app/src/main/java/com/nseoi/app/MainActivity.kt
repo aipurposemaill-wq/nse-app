@@ -4,6 +4,7 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -23,6 +24,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -45,6 +47,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -137,13 +140,16 @@ private fun BreadthRow(b: Breadth?, note: String? = null) {
         BreadthBox("Declines", b.declines, RED, Modifier.weight(1f))
         BreadthBox("Unchanged", b.unchanged, GRAY, Modifier.weight(1f))
     }
+    if (b.source.isNotEmpty()) {
+        Text("Source: ${b.source}", fontSize = 10.sp, color = GRAY, modifier = Modifier.padding(top = 2.dp))
+    }
 }
 
 @Composable
-private fun RankList(title: String, ranks: List<StrikeRank>) {
-    Text(title, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, modifier = Modifier.padding(top = 10.dp))
+private fun RankList(title: String, ranks: List<StrikeRank>, empty: String = "None.", color: Color = Color.Unspecified) {
+    Text(title, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = color, modifier = Modifier.padding(top = 10.dp))
     if (ranks.isEmpty()) {
-        Text("No positive change-in-OI additions.", fontSize = 12.sp)
+        Text(empty, fontSize = 12.sp)
     } else {
         ranks.forEach { r ->
             Text(
@@ -159,11 +165,10 @@ private fun RankList(title: String, ranks: List<StrikeRank>) {
 fun AppRoot(vm: MainViewModel = viewModel()) {
     val st by vm.state.collectAsState()
     var tab by rememberSaveable { mutableIntStateOf(0) }
-    var selected by rememberSaveable { mutableStateOf<String?>(null) }
 
     Column(Modifier.fillMaxSize()) {
         Text(
-            "📈 NSE Option Chain Analytics  v1.1", fontSize = 18.sp, fontWeight = FontWeight.Bold,
+            "📈 NSE Option Chain Analytics  v1.5", fontSize = 18.sp, fontWeight = FontWeight.Bold,
             modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 6.dp),
         )
         TabRow(selectedTabIndex = tab) {
@@ -172,16 +177,72 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
             }
         }
         when (tab) {
-            0 -> DashboardScreen(st, vm::refreshNow)
-            1 -> IntradayScreen(st, selected) { selected = it }
+            0 -> DashboardScreen(st, vm::refreshNow, vm::setInstruments)
+            1 -> IntradayScreen(st)
             else -> SettingsScreen(st.settings, vm::applySettings)
         }
     }
 }
 
 // ----------------------------------------------------------- dashboard
+private fun tokensOf(text: String): List<String> =
+    text.split(',', '\n', ';').map { it.trim() }.filter { it.isNotEmpty() }
+
+private fun tokenMatches(token: String, item: String) =
+    token.equals(item, ignoreCase = true) || token.equals("NSE:$item", ignoreCase = true)
+
 @Composable
-fun DashboardScreen(st: UiState, onRefresh: () -> Unit) {
+private fun InstrumentPicker(tokens: List<String>, onChange: (List<String>) -> Unit) {
+    var newText by remember { mutableStateOf("") }
+    var err by remember { mutableStateOf("") }
+    val custom = tokens.filter { t -> SELECTABLE_INDICES.none { tokenMatches(t, it) } }
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp)) {
+            Text("Select instruments", fontWeight = FontWeight.SemiBold)
+            (SELECTABLE_INDICES + custom).forEach { item ->
+                val checked = tokens.any { tokenMatches(it, item) }
+                val toggle = {
+                    if (checked) onChange(tokens.filterNot { tokenMatches(it, item) })
+                    else onChange(tokens + item)
+                }
+                Row(
+                    Modifier.fillMaxWidth().clickable { toggle() },
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Checkbox(checked = checked, onCheckedChange = { toggle() })
+                    Text(item)
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(
+                    value = newText, onValueChange = { newText = it },
+                    label = { Text("Add stock symbol") }, singleLine = true,
+                    modifier = Modifier.weight(1f),
+                )
+                Spacer(Modifier.width(8.dp))
+                Button(onClick = {
+                    try {
+                        val added = tokensOf(newText.uppercase(Locale.ROOT))
+                        val combined = (tokens + added).distinctBy { it.uppercase(Locale.ROOT) }
+                        parseInstrumentList(combined.joinToString(", "))
+                        onChange(combined)
+                        newText = ""
+                        err = ""
+                    } catch (e: IllegalArgumentException) {
+                        err = e.message ?: "Invalid symbol"
+                    }
+                }) { Text("Add") }
+            }
+            if (err.isNotEmpty()) Text(err, color = RED, fontSize = 12.sp)
+        }
+    }
+}
+
+@Composable
+fun DashboardScreen(st: UiState, onRefresh: () -> Unit, onSelect: (List<String>) -> Unit) {
+    var pickerOpen by rememberSaveable { mutableStateOf(false) }
+    val tokens = tokensOf(st.settings.instruments)
     LazyColumn(
         Modifier.fillMaxSize(),
         contentPadding = PaddingValues(12.dp),
@@ -195,6 +256,12 @@ fun DashboardScreen(st: UiState, onRefresh: () -> Unit) {
                 Button(onClick = onRefresh, enabled = !st.loading) { Text(if (st.loading) "Loading…" else "Refresh") }
             }
         }
+        item {
+            OutlinedButton(onClick = { pickerOpen = !pickerOpen }, modifier = Modifier.fillMaxWidth()) {
+                Text(if (pickerOpen) "Hide instrument list" else "Select instruments (${tokens.size} selected)")
+            }
+        }
+        if (pickerOpen) item { InstrumentPicker(tokens, onSelect) }
         if (st.loading) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
         if (st.status == "Market Closed") {
             item { Text("Market is closed. Showing the last collected data. Tap Refresh to fetch now.", fontSize = 13.sp) }
@@ -208,7 +275,7 @@ fun DashboardScreen(st: UiState, onRefresh: () -> Unit) {
         if (st.results.isNotEmpty()) item { SummaryCard(st.results) }
         items(st.results, key = { it.key }) { CardView(it) }
         if (st.results.isEmpty() && !st.loading && st.errors.isEmpty()) {
-            item { Text("No data yet. Tap Refresh.") }
+            item { Text(if (tokens.isEmpty()) "Select at least one instrument above." else "No data yet. Tap Refresh.") }
         }
         item {
             Text(
@@ -240,7 +307,44 @@ private fun SummaryCard(results: List<Analysis>) {
 }
 
 @Composable
+private fun TRow(cols: List<String>, bold: Boolean, bg: Color) {
+    Row(Modifier.fillMaxWidth().background(bg).padding(vertical = 3.dp)) {
+        cols.forEach { t ->
+            Text(
+                t, modifier = Modifier.weight(1f), fontSize = 11.sp, textAlign = TextAlign.End,
+                fontWeight = if (bold) FontWeight.Bold else FontWeight.Normal,
+            )
+        }
+    }
+}
+
+@Composable
+private fun StrikeTable(r: Analysis) {
+    val rows = r.snapshot.rows
+    if (rows.isEmpty()) return
+    val atm = rows.indices.minByOrNull { kotlin.math.abs(rows[it].strike - r.spot) } ?: 0
+    val from = (atm - 7).coerceAtLeast(0)
+    val to = (atm + 7).coerceAtMost(rows.size - 1)
+    val inr = Locale("en", "IN")
+    fun n(v: Double?): String = if (v == null) "-" else String.format(inr, "%,.0f", v)
+    Column(Modifier.fillMaxWidth().padding(top = 8.dp)) {
+        Text("CALLS (left)  |  PUTS (right) - same layout as the NSE option-chain page", fontSize = 10.sp, color = GRAY)
+        TRow(listOf("CE OI", "CE Chg OI", "STRIKE", "PE Chg OI", "PE OI"), true, Color(0x22808080))
+        for (i in from..to) {
+            val row = rows[i]
+            TRow(
+                listOf(n(row.ce?.oi), n(row.ce?.chgOi), n(row.strike), n(row.pe?.chgOi), n(row.pe?.oi)),
+                i == atm,
+                if (i == atm) Color(0x33F59E0B) else Color.Transparent,
+            )
+        }
+        Text("Highlighted row = strike nearest to the underlying value.", fontSize = 10.sp, color = GRAY)
+    }
+}
+
+@Composable
 private fun CardView(r: Analysis) {
+    var showTable by rememberSaveable(r.key) { mutableStateOf(false) }
     val s = r.stats
     val mp = r.maxPain
     val mpText = if (mp == null) "—"
@@ -275,27 +379,39 @@ private fun CardView(r: Analysis) {
                 "Resistances: " + (r.resistances.mapIndexed { i, p -> "R${i + 1} ${f0(p.first)}" }.joinToString(", ").ifEmpty { "—" }),
                 fontSize = 13.sp,
             )
-            RankList("Top 3 CE OI additions", r.ceAdds)
-            RankList("Top 3 PE OI additions", r.peAdds)
+            RankList("Top 3 CE OI additions (+)", r.ceAdds, "No positive CE OI change.", GREEN)
+            RankList("Top 3 CE OI reductions (-)", r.ceCuts, "No negative CE OI change.", RED)
+            RankList("Top 3 PE OI additions (+)", r.peAdds, "No positive PE OI change.", GREEN)
+            RankList("Top 3 PE OI reductions (-)", r.peCuts, "No negative PE OI change.", RED)
             Text("NSE time: ${r.snapshot.nseTimestamp}", fontSize = 11.sp, color = GRAY, modifier = Modifier.padding(top = 10.dp))
+            OutlinedButton(onClick = { showTable = !showTable }, modifier = Modifier.padding(top = 8.dp)) {
+                Text(if (showTable) "Hide strike table" else "Show strike table (compare with NSE)")
+            }
+            if (showTable) StrikeTable(r)
         }
     }
 }
 
 // ------------------------------------------------------------ intraday
 @Composable
-fun IntradayScreen(st: UiState, selectedKey: String?, onSelect: (String) -> Unit) {
+fun IntradayScreen(st: UiState) {
     if (st.results.isEmpty()) {
-        Text("No analysis yet. Open the Dashboard and tap Refresh.", Modifier.padding(16.dp))
+        Text("No analysis yet. Select instruments on the Dashboard and tap Refresh.", Modifier.padding(16.dp))
         return
     }
-    val r = st.results.firstOrNull { it.key == selectedKey } ?: st.results.first()
-    val setup = r.setup
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp)) {
-        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            st.results.forEach { a -> Choice(a.label, a.key == r.key) { onSelect(a.key) } }
+        st.results.forEach { r ->
+            IntradaySection(r)
+            Spacer(Modifier.height(28.dp))
         }
-        Spacer(Modifier.height(12.dp))
+        Text("Not financial advice. For educational use only.", fontSize = 11.sp, color = GRAY)
+    }
+}
+
+@Composable
+private fun IntradaySection(r: Analysis) {
+    val setup = r.setup
+    Column(Modifier.fillMaxWidth()) {
         Text("${r.label} · Expiry ${r.expiryText}", fontSize = 18.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(6.dp))
         Pill(setup.setup, setupColor(setup.setup))
@@ -313,20 +429,19 @@ fun IntradayScreen(st: UiState, selectedKey: String?, onSelect: (String) -> Unit
         Spacer(Modifier.height(12.dp))
         Text("Setup conditions", fontWeight = FontWeight.SemiBold)
         setup.conditions.forEach { (name, ok) -> Text("${if (ok) "✅" else "⬜"} $name", fontSize = 14.sp) }
-        RankList("Top CE additions", r.ceAdds)
-        RankList("Top PE additions", r.peAdds)
+        RankList("Top 3 CE OI additions (+)", r.ceAdds, "No positive CE OI change.", GREEN)
+        RankList("Top 3 CE OI reductions (-)", r.ceCuts, "No negative CE OI change.", RED)
+        RankList("Top 3 PE OI additions (+)", r.peAdds, "No positive PE OI change.", GREEN)
+        RankList("Top 3 PE OI reductions (-)", r.peCuts, "No negative PE OI change.", RED)
         Spacer(Modifier.height(12.dp))
         Text("Commentary", fontWeight = FontWeight.SemiBold)
         Text(setup.commentary, fontSize = 14.sp)
-        Spacer(Modifier.height(16.dp))
-        Text("Not financial advice. For educational use only.", fontSize = 11.sp, color = GRAY)
     }
 }
 
 // ------------------------------------------------------------ settings
 @Composable
 fun SettingsScreen(current: AppSettings, onApply: (AppSettings) -> String?) {
-    var instruments by remember(current) { mutableStateOf(current.instruments) }
     var minutes by remember(current) { mutableIntStateOf(current.refreshMinutes) }
     var marketOnly by remember(current) { mutableStateOf(current.marketOnly) }
     var streaming by remember(current) { mutableStateOf(current.streaming) }
@@ -334,12 +449,7 @@ fun SettingsScreen(current: AppSettings, onApply: (AppSettings) -> String?) {
     var message by remember { mutableStateOf("") }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
-        OutlinedTextField(
-            value = instruments, onValueChange = { instruments = it },
-            label = { Text("Instruments (comma separated, max 20)") },
-            supportingText = { Text("Examples: NIFTY, BANKNIFTY, RELIANCE, SBIN, NIFTY@28-Nov-2026") },
-            modifier = Modifier.fillMaxWidth(), minLines = 3,
-        )
+        Text("Choose which instruments to track on the Dashboard tab.", fontSize = 13.sp, color = GRAY)
         Spacer(Modifier.height(16.dp))
         Text("Refresh interval (minutes)", fontWeight = FontWeight.SemiBold)
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -362,7 +472,7 @@ fun SettingsScreen(current: AppSettings, onApply: (AppSettings) -> String?) {
         }
         Spacer(Modifier.height(20.dp))
         Button(onClick = {
-            val err = onApply(AppSettings(instruments, minutes, marketOnly, streaming, expiryMode))
+            val err = onApply(AppSettings(current.instruments, minutes, marketOnly, streaming, expiryMode))
             message = err ?: "Settings applied."
         }, modifier = Modifier.fillMaxWidth()) { Text("Apply settings") }
         if (message.isNotEmpty()) Text(message, Modifier.padding(top = 8.dp), color = if (message == "Settings applied.") GREEN else RED)

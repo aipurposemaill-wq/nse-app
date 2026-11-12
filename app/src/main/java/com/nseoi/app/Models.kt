@@ -7,7 +7,8 @@ import java.time.format.DateTimeFormatterBuilder
 import java.util.Locale
 
 val INDEX_SYMBOLS = setOf("NIFTY", "BANKNIFTY", "FINNIFTY", "MIDCPNIFTY", "NIFTYNXT50", "NIFTYFPI")
-const val DEFAULT_INSTRUMENTS = "NIFTY, BANKNIFTY, FINNIFTY, MIDCPNIFTY, NIFTYNXT50, NIFTYFPI"
+const val DEFAULT_INSTRUMENTS = "NIFTY, BANKNIFTY, FINNIFTY"
+val SELECTABLE_INDICES = listOf("NIFTY", "BANKNIFTY", "FINNIFTY", "MIDCPNIFTY", "NIFTYNXT50", "NIFTYFPI")
 const val MAX_INSTRUMENTS = 20
 
 val DATE_FMT: DateTimeFormatter = DateTimeFormatterBuilder()
@@ -32,7 +33,7 @@ data class InstrumentSpec(val symbol: String, val expiry: LocalDate?) {
     val key: String get() = if (expiry != null) "NSE:$symbol@${fmtDate(expiry)}" else "NSE:$symbol"
 }
 
-data class Breadth(val advances: Int, val declines: Int, val unchanged: Int)
+data class Breadth(val advances: Int, val declines: Int, val unchanged: Int, val source: String = "")
 
 // NSE index names used for the advances / declines figures (NIFTYFPI has no such index)
 val BREADTH_INDEX_NAMES = mapOf(
