@@ -47,6 +47,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -145,10 +146,10 @@ private fun BreadthRow(b: Breadth?, note: String? = null) {
 }
 
 @Composable
-private fun RankList(title: String, ranks: List<StrikeRank>) {
-    Text(title, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, modifier = Modifier.padding(top = 10.dp))
+private fun RankList(title: String, ranks: List<StrikeRank>, empty: String = "None.", color: Color = Color.Unspecified) {
+    Text(title, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = color, modifier = Modifier.padding(top = 10.dp))
     if (ranks.isEmpty()) {
-        Text("No positive change-in-OI additions.", fontSize = 12.sp)
+        Text(empty, fontSize = 12.sp)
     } else {
         ranks.forEach { r ->
             Text(
@@ -167,7 +168,7 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
 
     Column(Modifier.fillMaxSize()) {
         Text(
-            "📈 NSE Option Chain Analytics  v1.3", fontSize = 18.sp, fontWeight = FontWeight.Bold,
+            "📈 NSE Option Chain Analytics  v1.5", fontSize = 18.sp, fontWeight = FontWeight.Bold,
             modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 6.dp),
         )
         TabRow(selectedTabIndex = tab) {
@@ -306,7 +307,44 @@ private fun SummaryCard(results: List<Analysis>) {
 }
 
 @Composable
+private fun TRow(cols: List<String>, bold: Boolean, bg: Color) {
+    Row(Modifier.fillMaxWidth().background(bg).padding(vertical = 3.dp)) {
+        cols.forEach { t ->
+            Text(
+                t, modifier = Modifier.weight(1f), fontSize = 11.sp, textAlign = TextAlign.End,
+                fontWeight = if (bold) FontWeight.Bold else FontWeight.Normal,
+            )
+        }
+    }
+}
+
+@Composable
+private fun StrikeTable(r: Analysis) {
+    val rows = r.snapshot.rows
+    if (rows.isEmpty()) return
+    val atm = rows.indices.minByOrNull { kotlin.math.abs(rows[it].strike - r.spot) } ?: 0
+    val from = (atm - 7).coerceAtLeast(0)
+    val to = (atm + 7).coerceAtMost(rows.size - 1)
+    val inr = Locale("en", "IN")
+    fun n(v: Double?): String = if (v == null) "-" else String.format(inr, "%,.0f", v)
+    Column(Modifier.fillMaxWidth().padding(top = 8.dp)) {
+        Text("CALLS (left)  |  PUTS (right) - same layout as the NSE option-chain page", fontSize = 10.sp, color = GRAY)
+        TRow(listOf("CE OI", "CE Chg OI", "STRIKE", "PE Chg OI", "PE OI"), true, Color(0x22808080))
+        for (i in from..to) {
+            val row = rows[i]
+            TRow(
+                listOf(n(row.ce?.oi), n(row.ce?.chgOi), n(row.strike), n(row.pe?.chgOi), n(row.pe?.oi)),
+                i == atm,
+                if (i == atm) Color(0x33F59E0B) else Color.Transparent,
+            )
+        }
+        Text("Highlighted row = strike nearest to the underlying value.", fontSize = 10.sp, color = GRAY)
+    }
+}
+
+@Composable
 private fun CardView(r: Analysis) {
+    var showTable by rememberSaveable(r.key) { mutableStateOf(false) }
     val s = r.stats
     val mp = r.maxPain
     val mpText = if (mp == null) "—"
@@ -341,9 +379,15 @@ private fun CardView(r: Analysis) {
                 "Resistances: " + (r.resistances.mapIndexed { i, p -> "R${i + 1} ${f0(p.first)}" }.joinToString(", ").ifEmpty { "—" }),
                 fontSize = 13.sp,
             )
-            RankList("Top 3 CE OI additions", r.ceAdds)
-            RankList("Top 3 PE OI additions", r.peAdds)
+            RankList("Top 3 CE OI additions (+)", r.ceAdds, "No positive CE OI change.", GREEN)
+            RankList("Top 3 CE OI reductions (-)", r.ceCuts, "No negative CE OI change.", RED)
+            RankList("Top 3 PE OI additions (+)", r.peAdds, "No positive PE OI change.", GREEN)
+            RankList("Top 3 PE OI reductions (-)", r.peCuts, "No negative PE OI change.", RED)
             Text("NSE time: ${r.snapshot.nseTimestamp}", fontSize = 11.sp, color = GRAY, modifier = Modifier.padding(top = 10.dp))
+            OutlinedButton(onClick = { showTable = !showTable }, modifier = Modifier.padding(top = 8.dp)) {
+                Text(if (showTable) "Hide strike table" else "Show strike table (compare with NSE)")
+            }
+            if (showTable) StrikeTable(r)
         }
     }
 }
@@ -385,8 +429,10 @@ private fun IntradaySection(r: Analysis) {
         Spacer(Modifier.height(12.dp))
         Text("Setup conditions", fontWeight = FontWeight.SemiBold)
         setup.conditions.forEach { (name, ok) -> Text("${if (ok) "✅" else "⬜"} $name", fontSize = 14.sp) }
-        RankList("Top CE additions", r.ceAdds)
-        RankList("Top PE additions", r.peAdds)
+        RankList("Top 3 CE OI additions (+)", r.ceAdds, "No positive CE OI change.", GREEN)
+        RankList("Top 3 CE OI reductions (-)", r.ceCuts, "No negative CE OI change.", RED)
+        RankList("Top 3 PE OI additions (+)", r.peAdds, "No positive PE OI change.", GREEN)
+        RankList("Top 3 PE OI reductions (-)", r.peCuts, "No negative PE OI change.", RED)
         Spacer(Modifier.height(12.dp))
         Text("Commentary", fontWeight = FontWeight.SemiBold)
         Text(setup.commentary, fontSize = 14.sp)
