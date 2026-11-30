@@ -82,3 +82,16 @@ fun parseInstrumentList(text: String, limit: Int = MAX_INSTRUMENTS): List<Instru
     if (out.size > limit) throw IllegalArgumentException("Maximum $limit instruments allowed; got ${out.size}")
     return out.values.toList()
 }
+
+data class IndexRow(
+    val category: String, val name: String,
+    val last: Double, val change: Double, val pct: Double,
+    val pe: Double, val pb: Double, val dy: Double,
+    val advances: Int? = null, val declines: Int? = null, val unchanged: Int? = null,
+)
+
+data class ContractRow(val name: String, val expiry: LocalDate?, val ltp: Double?, val pChange: Double?)
+
+val DERIV_INDEX_NAMES = listOf(
+    "NIFTY 50", "NIFTY BANK", "NIFTY FINANCIAL SERVICES", "NIFTY MIDCAP SELECT", "NIFTY NEXT 50",
+)

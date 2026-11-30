@@ -165,6 +165,72 @@ class NseClient {
         return parseChain(payload, spec, expiry, expiries, local)
     }
 
+    private var indexCache: Pair<Long, List<IndexRow>>? = null
+
+    /** All NSE indices (name, last, change, %change, P/E, P/B, dividend yield, advances/declines). */
+    suspend fun getAllIndices(maxAgeMs: Long = 0L): List<IndexRow> {
+        indexCache?.let { c ->
+            if (maxAgeMs > 0 && System.currentTimeMillis() - c.first < maxAgeMs) return c.second
+        }
+        val json = getJson("/api/allIndices", emptyMap())
+        val arr = json.optJSONArray("data")
+            ?: throw NseException("allIndices: no 'data' list (keys: ${json.keys().asSequence().take(8).toList()})")
+        val out = mutableListOf<IndexRow>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val name = o.optString("index", "").ifEmpty { o.optString("indexSymbol", "") }
+            if (name.isEmpty()) continue
+            out.add(
+                IndexRow(
+                    category = o.optString("key", ""),
+                    name = name,
+                    last = num(o.opt("last")),
+                    change = num(o.opt("variation")),
+                    pct = num(o.opt("percentChange")),
+                    pe = num(o.opt("pe")),
+                    pb = num(o.opt("pb")),
+                    dy = num(o.opt("dy")),
+                    advances = if (o.has("advances")) num(o.opt("advances")).toInt() else null,
+                    declines = if (o.has("declines")) num(o.opt("declines")).toInt() else null,
+                    unchanged = if (o.has("unchanged")) num(o.opt("unchanged")).toInt() else null,
+                ),
+            )
+        }
+        indexCache = Pair(System.currentTimeMillis(), out)
+        return out
+    }
+
+    /** Most active contracts, nearest expiry only. Returns (rows, expiry text). */
+    suspend fun getMostActive(commodity: Boolean, view: String): Pair<List<ContractRow>, String> {
+        val path = if (commodity) "/api/snapshot-derivatives-commodity" else "/api/snapshot-derivatives-equity"
+        val json = getJson(path, mapOf("index" to view))
+        val arr = largestArray(json)
+            ?: throw NseException("No contract list in NSE reply (keys: ${json.keys().asSequence().take(8).toList()})")
+        val rows = mutableListOf<ContractRow>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val sym = firstString(o, "underlying", "symbol", "identifier", "instrument")
+            if (sym.isEmpty()) continue
+            val opt = firstString(o, "optionType").let { if (it == "-" ) "" else it }
+            val strike = toD(o.opt("strikePrice")) ?: 0.0
+            val name = if (opt.isNotEmpty()) "$sym ${String.format(java.util.Locale.US, "%.0f", strike)} $opt" else sym
+            rows.add(
+                ContractRow(
+                    name = name,
+                    expiry = parseDate(firstString(o, "expiryDate", "expiry", "expiryDates")),
+                    ltp = toD(o.opt("lastPrice")) ?: toD(o.opt("ltp")) ?: toD(o.opt("last")),
+                    pChange = toD(o.opt("pChange")) ?: toD(o.opt("percentChange")) ?: toD(o.opt("pchange")),
+                ),
+            )
+        }
+        if (rows.isEmpty()) throw NseException("Contract list was empty")
+        val today = ZonedDateTime.now(IST).toLocalDate()
+        val dates = rows.mapNotNull { it.expiry }
+        val nearest = dates.filter { !it.isBefore(today) }.minOrNull() ?: dates.minOrNull()
+        val picked = rows.filter { nearest == null || it.expiry == null || it.expiry == nearest }
+        return Pair(picked.take(15), if (nearest != null) fmtDate(nearest) else "")
+    }
+
     /**
      * Advances / declines / unchanged for an index.
      * 1) Live market data behind NSE's live-equity-market page (index tracker API)
@@ -173,6 +239,16 @@ class NseClient {
     suspend fun getBreadth(symbol: String): Breadth? {
         val indexName = BREADTH_INDEX_NAMES[symbol] ?: return null
         val errors = mutableListOf<String>()
+
+        try {
+            val row = getAllIndices(60_000L).firstOrNull { it.name.equals(indexName, ignoreCase = true) }
+            val a = row?.advances
+            val d = row?.declines
+            if (a != null && d != null) return Breadth(a, d, row?.unchanged ?: 0, "Live market (all indices)")
+            errors.add("allIndices: no advance/decline for $indexName")
+        } catch (e: NseException) {
+            errors.add("allIndices: ${e.message}")
+        }
 
         for (fn in listOf("getIndexData", "getConstituents")) {
             try {
@@ -343,4 +419,12 @@ private fun breadthFrom(json: JSONObject, source: String): Breadth? {
         if (c > 0) a++ else if (c < 0) d++ else u++
     }
     return if (counted >= 2) Breadth(a, d, u, "$source (counted from $counted stocks)") else null
+}
+
+private fun firstString(o: JSONObject, vararg keys: String): String {
+    for (k in keys) {
+        val v = o.optString(k, "")
+        if (v.isNotBlank() && v != "null") return v
+    }
+    return ""
 }

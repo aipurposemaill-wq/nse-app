@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.time.DayOfWeek
 import java.time.LocalTime
 import java.time.ZonedDateTime
@@ -39,6 +40,25 @@ data class UiState(
 
 val REFRESH_CHOICES = listOf(1, 2, 5, 10, 15, 30, 60)
 
+val ACTIVE_VIEWS = listOf(
+    "Most Active Future Contracts" to "futures",
+    "Most Active Call Options" to "calls",
+    "Most Active Put Options" to "puts",
+)
+
+data class SectorsUi(
+    val sectoral: List<IndexRow> = emptyList(),
+    val derivatives: List<IndexRow> = emptyList(),
+    val contracts: List<ContractRow> = emptyList(),
+    val contractsExpiry: String = "",
+    val category: Int = 0,
+    val view: Int = 0,
+    val loading: Boolean = false,
+    val lastRefresh: String = "—",
+    val indicesError: String? = null,
+    val contractsError: String? = null,
+)
+
 fun isMarketOpen(now: ZonedDateTime = ZonedDateTime.now(IST)): Boolean {
     if (now.dayOfWeek == DayOfWeek.SATURDAY || now.dayOfWeek == DayOfWeek.SUNDAY) return false
     val t = now.toLocalTime()
@@ -55,7 +75,82 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val _state = MutableStateFlow(UiState(settings = loadSettings()))
     val state: StateFlow<UiState> = _state.asStateFlow()
 
-    init { startLoop() }
+    private val _sectors = MutableStateFlow(SectorsUi())
+    val sectors: StateFlow<SectorsUi> = _sectors.asStateFlow()
+    private val sectorsLock = Mutex()
+    private var sectorsLoop: Job? = null
+
+    init {
+        startLoop()
+        startSectorsLoop()
+    }
+
+    private fun startSectorsLoop() {
+        sectorsLoop = viewModelScope.launch {
+            while (isActive) {
+                loadSectors(indices = true, contracts = true)
+                delay(5 * 60_000L)
+            }
+        }
+    }
+
+    fun refreshSectorsNow() {
+        viewModelScope.launch { loadSectors(indices = true, contracts = true) }
+    }
+
+    fun setContractsCategory(c: Int) {
+        _sectors.update { it.copy(category = c, contracts = emptyList(), contractsError = null) }
+        viewModelScope.launch { loadSectors(indices = false, contracts = true) }
+    }
+
+    fun setContractsView(v: Int) {
+        _sectors.update { it.copy(view = v, contracts = emptyList(), contractsError = null) }
+        viewModelScope.launch { loadSectors(indices = false, contracts = true) }
+    }
+
+    private suspend fun loadSectors(indices: Boolean, contracts: Boolean) {
+        sectorsLock.withLock {
+            _sectors.update { it.copy(loading = true) }
+            try {
+                if (indices) {
+                    try {
+                        val all = client.getAllIndices(0L)
+                        val sectoral = all.filter { it.category.contains("SECTORAL", ignoreCase = true) }
+                            .sortedByDescending { it.change }
+                        val deriv = all.filter { it.category.contains("DERIVATIVES", ignoreCase = true) }
+                            .ifEmpty { all.filter { r -> DERIV_INDEX_NAMES.any { it.equals(r.name, ignoreCase = true) } } }
+                            .sortedByDescending { it.change }
+                        _sectors.update {
+                            it.copy(
+                                sectoral = sectoral,
+                                derivatives = deriv,
+                                indicesError = if (all.isEmpty()) "NSE returned no indices" else null,
+                            )
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        _sectors.update { it.copy(indicesError = e.message ?: e.toString()) }
+                    }
+                }
+                if (contracts) {
+                    val cur = _sectors.value
+                    try {
+                        val res = client.getMostActive(cur.category == 1, ACTIVE_VIEWS[cur.view].second)
+                        _sectors.update { it.copy(contracts = res.first, contractsExpiry = res.second, contractsError = null) }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        _sectors.update { it.copy(contracts = emptyList(), contractsError = e.message ?: e.toString()) }
+                    }
+                }
+                val stamp = ZonedDateTime.now(IST).format(DateTimeFormatter.ofPattern("dd-MMM HH:mm:ss", Locale.ENGLISH))
+                _sectors.update { it.copy(lastRefresh = "$stamp IST") }
+            } finally {
+                _sectors.update { it.copy(loading = false) }
+            }
+        }
+    }
 
     private fun loadSettings() = AppSettings(
         instruments = prefs.getString("instruments", DEFAULT_INSTRUMENTS) ?: DEFAULT_INSTRUMENTS,
@@ -191,6 +286,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     override fun onCleared() {
         loop?.cancel()
+        sectorsLoop?.cancel()
         super.onCleared()
     }
 }

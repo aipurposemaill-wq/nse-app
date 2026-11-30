@@ -1,5 +1,7 @@
 package com.nseoi.app
 
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -7,6 +9,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -24,6 +27,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -46,7 +51,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -164,21 +171,23 @@ private fun RankList(title: String, ranks: List<StrikeRank>, empty: String = "No
 @Composable
 fun AppRoot(vm: MainViewModel = viewModel()) {
     val st by vm.state.collectAsState()
+    val sec by vm.sectors.collectAsState()
     var tab by rememberSaveable { mutableIntStateOf(0) }
 
     Column(Modifier.fillMaxSize()) {
         Text(
-            "📈 NSE Option Chain Analytics  v1.5", fontSize = 18.sp, fontWeight = FontWeight.Bold,
+            "📈 NSE Option Chain Analytics  v1.6", fontSize = 18.sp, fontWeight = FontWeight.Bold,
             modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 6.dp),
         )
         TabRow(selectedTabIndex = tab) {
-            listOf("Dashboard", "Intraday", "Settings").forEachIndexed { i, t ->
+            listOf("Dashboard", "Intraday", "Sectors", "Settings").forEachIndexed { i, t ->
                 Tab(selected = tab == i, onClick = { tab = i }, text = { Text(t) })
             }
         }
         when (tab) {
             0 -> DashboardScreen(st, vm::refreshNow, vm::setInstruments)
             1 -> IntradayScreen(st)
+            2 -> SectorsScreen(sec, vm::refreshSectorsNow, vm::setContractsCategory, vm::setContractsView)
             else -> SettingsScreen(st.settings, vm::applySettings)
         }
     }
@@ -476,5 +485,131 @@ fun SettingsScreen(current: AppSettings, onApply: (AppSettings) -> String?) {
             message = err ?: "Settings applied."
         }, modifier = Modifier.fillMaxWidth()) { Text("Apply settings") }
         if (message.isNotEmpty()) Text(message, Modifier.padding(top = 8.dp), color = if (message == "Settings applied.") GREEN else RED)
+    }
+}
+
+
+// ------------------------------------------------------------- sectors
+@Composable
+private fun IRow(
+    cols: List<String>, bold: Boolean, color: Color = Color.Unspecified,
+    colored: Set<Int> = emptySet(), bg: Color = Color.Transparent,
+) {
+    Row(Modifier.fillMaxWidth().background(bg).padding(vertical = 3.dp)) {
+        cols.forEachIndexed { i, t ->
+            Text(
+                t,
+                modifier = Modifier.weight(if (i == 0) 2.4f else 1f),
+                fontSize = 10.sp,
+                textAlign = if (i == 0) TextAlign.Start else TextAlign.End,
+                fontWeight = if (bold) FontWeight.Bold else FontWeight.Normal,
+                color = if (i in colored) color else Color.Unspecified,
+            )
+        }
+    }
+}
+
+private fun dash(v: Double): String = if (v == 0.0) "-" else String.format(Locale.US, "%,.2f", v)
+
+@Composable
+private fun IndexBox(title: String, rows: List<IndexRow>, error: String?) {
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp)) {
+            Text(title, fontWeight = FontWeight.SemiBold)
+            Text("Sorted by change: largest to smallest", fontSize = 10.sp, color = GRAY)
+            Spacer(Modifier.height(6.dp))
+            if (error != null) {
+                Text("Unavailable: $error", color = RED, fontSize = 11.sp)
+            } else if (rows.isEmpty()) {
+                Text("No data yet.", fontSize = 12.sp)
+            } else {
+                IRow(listOf("INDEX", "LAST", "CHANGE", "%CHG", "P/E", "P/B", "DIV YLD"), true, bg = Color(0x22808080))
+                rows.forEach { r ->
+                    val c = if (r.change >= 0) GREEN else RED
+                    IRow(
+                        listOf(
+                            r.name, String.format(Locale.US, "%,.2f", r.last),
+                            String.format(Locale.US, "%+,.2f", r.change), String.format(Locale.US, "%+,.2f", r.pct),
+                            dash(r.pe), dash(r.pb), dash(r.dy),
+                        ),
+                        false, c, setOf(2, 3),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ContractsBox(s: SectorsUi, onCategory: (Int) -> Unit, onView: (Int) -> Unit) {
+    val ctx = LocalContext.current
+    var menu by remember { mutableStateOf(false) }
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp)) {
+            Text("Most Active Contracts (nearest expiry)", fontWeight = FontWeight.SemiBold)
+            Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Choice("Equity", s.category == 0) { onCategory(0) }
+                Choice("Commodity", s.category == 1) { onCategory(1) }
+            }
+            Box(Modifier.padding(top = 8.dp)) {
+                OutlinedButton(onClick = { menu = true }) { Text("View: ${ACTIVE_VIEWS[s.view].first}  ▾") }
+                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                    ACTIVE_VIEWS.forEachIndexed { i, v ->
+                        DropdownMenuItem(text = { Text(v.first) }, onClick = { menu = false; onView(i) })
+                    }
+                }
+            }
+            if (s.contractsExpiry.isNotEmpty()) {
+                Text("Expiry: ${s.contractsExpiry}", fontSize = 12.sp, color = GRAY, modifier = Modifier.padding(top = 6.dp))
+            }
+            Spacer(Modifier.height(6.dp))
+            if (s.contractsError != null) {
+                Text("Unavailable: ${s.contractsError}", color = RED, fontSize = 11.sp)
+            } else if (s.contracts.isEmpty()) {
+                Text("No data yet.", fontSize = 12.sp)
+            } else {
+                IRow(listOf("INSTRUMENT", "LTP", "% CHANGE"), true, bg = Color(0x22808080))
+                s.contracts.forEach { r ->
+                    val p = r.pChange
+                    val c = if (p != null && p < 0) RED else GREEN
+                    IRow(
+                        listOf(
+                            r.name,
+                            if (r.ltp == null) "-" else String.format(Locale.US, "%,.2f", r.ltp),
+                            if (p == null) "-" else String.format(Locale.US, "%+,.2f", p),
+                        ),
+                        false, c, setOf(2),
+                    )
+                }
+            }
+            Text(
+                "More details: Click here",
+                color = Color(0xFF2563EB), fontSize = 13.sp, textDecoration = TextDecoration.Underline,
+                modifier = Modifier.padding(top = 10.dp).clickable {
+                    ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.nseindia.com/market-data/most-active-contracts")))
+                },
+            )
+        }
+    }
+}
+
+@Composable
+fun SectorsScreen(s: SectorsUi, onRefresh: () -> Unit, onCategory: (Int) -> Unit, onView: (Int) -> Unit) {
+    LazyColumn(
+        Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Auto-refresh every 5 min\nLast refresh: ${s.lastRefresh}", fontSize = 12.sp, modifier = Modifier.weight(1f))
+                Button(onClick = onRefresh, enabled = !s.loading) { Text(if (s.loading) "Loading…" else "Refresh") }
+            }
+        }
+        if (s.loading) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+        item { IndexBox("Sectoral Indices", s.sectoral, s.indicesError) }
+        item { IndexBox("Indices Eligible in Derivatives", s.derivatives, s.indicesError) }
+        item { ContractsBox(s, onCategory, onView) }
+        item { Text("Data from NSE India. May be delayed. Not financial advice.", fontSize = 11.sp, color = GRAY) }
     }
 }
