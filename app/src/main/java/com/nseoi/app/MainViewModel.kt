@@ -44,6 +44,7 @@ val ACTIVE_VIEWS = listOf(
     "Most Active Future Contracts" to "futures",
     "Most Active Call Options" to "calls",
     "Most Active Put Options" to "puts",
+    "Most Active Contracts by OI" to "oi",
 )
 
 data class SectorsUi(
@@ -141,7 +142,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        _sectors.update { it.copy(contracts = emptyList(), contractsError = e.message ?: e.toString()) }
+                        val msg = e.message ?: e.toString()
+                        _sectors.update {
+                            it.copy(
+                                contracts = emptyList(),
+                                contractsExpiry = "",
+                                contractsError = if (cur.category == 1)
+                                    "Commodity data source is not set up yet ($msg). Use the link below."
+                                else msg,
+                            )
+                        }
                     }
                 }
                 val stamp = ZonedDateTime.now(IST).format(DateTimeFormatter.ofPattern("dd-MMM HH:mm:ss", Locale.ENGLISH))
