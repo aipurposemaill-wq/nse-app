@@ -57,7 +57,8 @@ private const val PCR_BEAR = 0.80
 
 private fun legOf(row: StrikeRow, ce: Boolean): OptionLeg? = if (ce) row.ce else row.pe
 
-fun lakhChange(v: Double): String = String.format(Locale.US, "%+,.1f lakh", v / 1e5)
+fun lakhChange(v: Double, mcx: Boolean = false): String =
+    if (mcx) String.format(Locale.US, "%+,.0f lots", v) else String.format(Locale.US, "%+,.1f lakh", v / 1e5)
 
 fun computeStats(rows: List<StrikeRow>): OIStats {
     val ce = rows.mapNotNull { it.ce }
@@ -159,7 +160,7 @@ private fun biasText(setup: String, spot: Double, support: Double?, resistance: 
 
 private fun f0(v: Double) = String.format(Locale.US, "%.0f", v)
 
-fun evaluateSetup(rows: List<StrikeRow>, spot: Double, stats: OIStats, prevPcr: Double?): SetupResult {
+fun evaluateSetup(rows: List<StrikeRow>, spot: Double, stats: OIStats, prevPcr: Double?, mcx: Boolean = false): SetupResult {
     val ceAdd = topByChangeOi(rows, true)
     val peAdd = topByChangeOi(rows, false)
     val pcr = stats.pcr
@@ -206,8 +207,8 @@ fun evaluateSetup(rows: List<StrikeRow>, spot: Double, stats: OIStats, prevPcr: 
     }
     parts.add("Bias:\n$bt")
     val flows = mutableListOf<String>()
-    if (ceAdd.isNotEmpty()) flows.add("CE OI added at ${f0(ceAdd[0].strike)} (${lakhChange(ceAdd[0].changeOi)})")
-    if (peAdd.isNotEmpty()) flows.add("PE OI added at ${f0(peAdd[0].strike)} (${lakhChange(peAdd[0].changeOi)})")
+    if (ceAdd.isNotEmpty()) flows.add("CE OI added at ${f0(ceAdd[0].strike)} (${lakhChange(ceAdd[0].changeOi, mcx)})")
+    if (peAdd.isNotEmpty()) flows.add("PE OI added at ${f0(peAdd[0].strike)} (${lakhChange(peAdd[0].changeOi, mcx)})")
     if (flows.isNotEmpty()) parts.add(flows.joinToString("; ") + ".")
     val title = setup.split(" ").joinToString(" ") { w -> w.lowercase().replaceFirstChar { c -> c.uppercase() } }
     parts.add("Spot ${String.format(Locale.US, "%,.2f", spot)} · Setup status: $title.")
@@ -218,7 +219,7 @@ fun evaluateSetup(rows: List<StrikeRow>, spot: Double, stats: OIStats, prevPcr: 
 fun analyze(snapshot: Snapshot, prevPcr: Double?): Analysis {
     val rows = snapshot.rows
     val stats = computeStats(rows)
-    val setup = evaluateSetup(rows, snapshot.spot, stats, prevPcr)
+    val setup = evaluateSetup(rows, snapshot.spot, stats, prevPcr, snapshot.spec.market == "MCX")
     return Analysis(
         spec = snapshot.spec,
         snapshot = snapshot,

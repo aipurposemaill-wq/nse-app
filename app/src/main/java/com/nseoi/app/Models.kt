@@ -28,9 +28,9 @@ data class OptionLeg(
 
 data class StrikeRow(val strike: Double, val ce: OptionLeg?, val pe: OptionLeg?)
 
-data class InstrumentSpec(val symbol: String, val expiry: LocalDate?) {
-    val isIndex: Boolean get() = symbol in INDEX_SYMBOLS
-    val key: String get() = if (expiry != null) "NSE:$symbol@${fmtDate(expiry)}" else "NSE:$symbol"
+data class InstrumentSpec(val symbol: String, val expiry: LocalDate?, val market: String = "NSE") {
+    val isIndex: Boolean get() = market == "NSE" && symbol in INDEX_SYMBOLS
+    val key: String get() = if (expiry != null) "$market:$symbol@${fmtDate(expiry)}" else "$market:$symbol"
 }
 
 data class Breadth(val advances: Int, val declines: Int, val unchanged: Int, val source: String = "")
@@ -61,9 +61,11 @@ fun parseInstrumentList(text: String, limit: Int = MAX_INSTRUMENTS): List<Instru
     val out = LinkedHashMap<String, InstrumentSpec>()
     for (t in tokens) {
         var raw = t.uppercase(Locale.ROOT)
+        var market = "NSE"
         if (raw.contains(":")) {
             val ex = raw.substringBefore(":")
-            if (ex != "NSE") throw IllegalArgumentException("Unsupported exchange '$ex'")
+            if (ex != "NSE" && ex != "MCX") throw IllegalArgumentException("Unsupported exchange '$ex'")
+            market = ex
             raw = raw.substringAfter(":")
         }
         var expiry: LocalDate? = null
@@ -75,7 +77,10 @@ fun parseInstrumentList(text: String, limit: Int = MAX_INSTRUMENTS): List<Instru
         }
         val sym = raw.trim()
         if (!SYMBOL_RE.matches(sym)) throw IllegalArgumentException("Invalid symbol '$sym'")
-        val spec = InstrumentSpec(sym, expiry)
+        if (market == "MCX" && expiry == null) {
+            throw IllegalArgumentException("MCX needs an expiry, e.g. MCX:CRUDEOIL@16-Dec-2026")
+        }
+        val spec = InstrumentSpec(sym, expiry, market)
         out.putIfAbsent(spec.key, spec)
     }
     if (out.isEmpty()) throw IllegalArgumentException("At least one instrument is required")
@@ -95,3 +100,15 @@ data class ContractRow(val name: String, val expiry: LocalDate?, val ltp: Double
 val DERIV_INDEX_NAMES = listOf(
     "NIFTY 50", "NIFTY BANK", "NIFTY FINANCIAL SERVICES", "NIFTY MIDCAP SELECT", "NIFTY NEXT 50",
 )
+
+val MCX_SYMBOLS = listOf(
+    "CRUDEOIL", "CRUDEOILM", "NATURALGAS", "NATGASMINI", "GOLD", "GOLDM",
+    "SILVER", "SILVERM", "SILVERMIC", "COPPER", "ZINC", "ALUMINIUM", "LEAD", "NICKEL",
+)
+
+private val MCX_EXP_FMT: DateTimeFormatter = DateTimeFormatterBuilder()
+    .parseCaseInsensitive().appendPattern("dMMMyyyy").toFormatter(Locale.ENGLISH)
+
+/** Accepts 16DEC2026, 16-Dec-2026 or 16 dec 2026. */
+fun parseMcxExpiry(text: String): LocalDate? =
+    try { LocalDate.parse(text.trim().replace("-", "").replace(" ", ""), MCX_EXP_FMT) } catch (e: Exception) { null }

@@ -60,6 +60,12 @@ data class SectorsUi(
     val contractsError: String? = null,
 )
 
+fun isMcxOpen(now: ZonedDateTime = ZonedDateTime.now(IST)): Boolean {
+    if (now.dayOfWeek == DayOfWeek.SATURDAY || now.dayOfWeek == DayOfWeek.SUNDAY) return false
+    val t = now.toLocalTime()
+    return !t.isBefore(LocalTime.of(9, 0)) && !t.isAfter(LocalTime.of(23, 55))
+}
+
 fun isMarketOpen(now: ZonedDateTime = ZonedDateTime.now(IST)): Boolean {
     if (now.dayOfWeek == DayOfWeek.SATURDAY || now.dayOfWeek == DayOfWeek.SUNDAY) return false
     val t = now.toLocalTime()
@@ -69,6 +75,7 @@ fun isMarketOpen(now: ZonedDateTime = ZonedDateTime.now(IST)): Boolean {
 class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val prefs = app.getSharedPreferences("nse_settings", Context.MODE_PRIVATE)
     private val client = NseClient()
+    private val mcx = McxClient()
     private val refreshLock = Mutex()
     private val pcrHistory = mutableMapOf<String, MutableList<Pair<String, Double?>>>()
     private var loop: Job? = null
@@ -178,8 +185,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             var first = true
             while (isActive) {
                 val s = _state.value.settings
-                if (first || (s.streaming && (!s.marketOnly || isMarketOpen()))) {
-                    refreshAll()
+                if (first || (s.streaming && (!s.marketOnly || isMarketOpen() || isMcxOpen()))) {
+                    refreshAll(respectHours = !first && s.marketOnly)
                 } else {
                     _state.update { it.copy(status = if (!s.streaming) "Auto-refresh off" else "Market Closed") }
                 }
@@ -229,7 +236,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         return null
     }
 
-    private suspend fun refreshAll() {
+    private suspend fun refreshAll(respectHours: Boolean = false) {
         if (!refreshLock.tryLock()) return
         try {
             val settings = _state.value.settings
@@ -248,9 +255,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             _state.value.results.forEach { r -> if (specs.any { it.key == r.key }) results[r.key] = r }
             val errors = LinkedHashMap<String, String>()
 
-            for (spec in specs) {
+            for (spec in specs.filter { !respectHours || (if (it.market == "MCX") isMcxOpen() else isMarketOpen()) }) {
                 try {
-                    val snap = client.getOptionChain(spec, settings.expiryMode)
+                    val snap = if (spec.market == "MCX") mcx.getChain(spec) else client.getOptionChain(spec, settings.expiryMode)
                     val histKey = "${spec.symbol} ${fmtDate(snap.expiry)}"
                     val hist = pcrHistory.getOrPut(histKey) { mutableListOf() }
                     val previous = hist.lastOrNull { it.first != snap.nseTimestamp }?.second
@@ -284,7 +291,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             _state.update {
                 it.copy(
                     lastRefresh = "$stamp IST",
-                    status = if (isMarketOpen()) "Live" else "Live (off-hours)",
+                    status = if (isMarketOpen() || isMcxOpen()) "Live" else "Live (off-hours)",
                     loading = false,
                 )
             }

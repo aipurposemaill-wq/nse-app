@@ -153,14 +153,14 @@ private fun BreadthRow(b: Breadth?, note: String? = null) {
 }
 
 @Composable
-private fun RankList(title: String, ranks: List<StrikeRank>, empty: String = "None.", color: Color = Color.Unspecified) {
+private fun RankList(title: String, ranks: List<StrikeRank>, empty: String = "None.", color: Color = Color.Unspecified, mcx: Boolean = false) {
     Text(title, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = color, modifier = Modifier.padding(top = 10.dp))
     if (ranks.isEmpty()) {
         Text(empty, fontSize = 12.sp)
     } else {
         ranks.forEach { r ->
             Text(
-                "${f0(r.strike)}  ·  ${lakhS(r.changeOi)}  ·  OI ${lakh(r.currentOi)}  ·  ${r.flow.label}",
+                "${f0(r.strike)}  ·  ${if (mcx) String.format(Locale.US, "%+,.0f", r.changeOi) else lakhS(r.changeOi)}  ·  OI ${if (mcx) String.format(Locale.US, "%,.0f", r.currentOi) else lakh(r.currentOi)}  ·  ${r.flow.label}",
                 fontSize = 12.sp,
             )
         }
@@ -172,11 +172,12 @@ private fun RankList(title: String, ranks: List<StrikeRank>, empty: String = "No
 fun AppRoot(vm: MainViewModel = viewModel()) {
     val st by vm.state.collectAsState()
     val sec by vm.sectors.collectAsState()
+    var market by rememberSaveable { mutableStateOf(if (isMarketOpen()) "NSE" else if (isMcxOpen()) "MCX" else "NSE") }
     var tab by rememberSaveable { mutableIntStateOf(0) }
 
     Column(Modifier.fillMaxSize()) {
         Text(
-            "📈 NSE Option Chain Analytics  v1.6", fontSize = 18.sp, fontWeight = FontWeight.Bold,
+            "📈 NSE Option Chain Analytics  v1.8", fontSize = 18.sp, fontWeight = FontWeight.Bold,
             modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 6.dp),
         )
         TabRow(selectedTabIndex = tab) {
@@ -185,7 +186,7 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
             }
         }
         when (tab) {
-            0 -> DashboardScreen(st, vm::refreshNow, vm::setInstruments)
+            0 -> DashboardScreen(st, vm::refreshNow, vm::setInstruments, market) { market = it }
             1 -> IntradayScreen(st)
             2 -> SectorsScreen(sec, vm::refreshSectorsNow, vm::setContractsCategory, vm::setContractsView)
             else -> SettingsScreen(st.settings, vm::applySettings)
@@ -249,9 +250,16 @@ private fun InstrumentPicker(tokens: List<String>, onChange: (List<String>) -> U
 }
 
 @Composable
-fun DashboardScreen(st: UiState, onRefresh: () -> Unit, onSelect: (List<String>) -> Unit) {
+fun DashboardScreen(
+    st: UiState, onRefresh: () -> Unit, onSelect: (List<String>) -> Unit,
+    market: String, onMarket: (String) -> Unit,
+) {
     var pickerOpen by rememberSaveable { mutableStateOf(false) }
     val tokens = tokensOf(st.settings.instruments)
+    val isMcx = market == "MCX"
+    val nseTokens = tokens.filterNot { it.startsWith("MCX:", ignoreCase = true) }
+    val mcxTokens = tokens.filter { it.startsWith("MCX:", ignoreCase = true) }
+    val shown = st.results.filter { (it.spec.market == "MCX") == isMcx }
     LazyColumn(
         Modifier.fillMaxSize(),
         contentPadding = PaddingValues(12.dp),
@@ -266,25 +274,35 @@ fun DashboardScreen(st: UiState, onRefresh: () -> Unit, onSelect: (List<String>)
             }
         }
         item {
-            OutlinedButton(onClick = { pickerOpen = !pickerOpen }, modifier = Modifier.fillMaxWidth()) {
-                Text(if (pickerOpen) "Hide instrument list" else "Select instruments (${tokens.size} selected)")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Choice("NSE", !isMcx) { onMarket("NSE") }
+                Choice("MCX", isMcx) { onMarket("MCX") }
             }
         }
-        if (pickerOpen) item { InstrumentPicker(tokens, onSelect) }
+        item {
+            OutlinedButton(onClick = { pickerOpen = !pickerOpen }, modifier = Modifier.fillMaxWidth()) {
+                val n = if (isMcx) mcxTokens.size else nseTokens.size
+                Text(if (pickerOpen) "Hide instrument list" else "Select ${if (isMcx) "MCX commodities" else "instruments"} ($n selected)")
+            }
+        }
+        if (pickerOpen) item {
+            if (isMcx) McxPicker(mcxTokens) { onSelect(nseTokens + it) }
+            else InstrumentPicker(nseTokens) { onSelect(it + mcxTokens) }
+        }
         if (st.loading) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
         if (st.status == "Market Closed") {
             item { Text("Market is closed. Showing the last collected data. Tap Refresh to fetch now.", fontSize = 13.sp) }
         }
-        items(st.errors.entries.toList()) { e ->
+        items(st.errors.entries.filter { it.key.startsWith("MCX:") == isMcx }) { e ->
             Card(
                 Modifier.fillMaxWidth(),
                 colors = CardDefaults.cardColors(containerColor = Color(0xFFFEF3C7)),
             ) { Text("${e.key}: ${e.value}", Modifier.padding(12.dp), fontSize = 12.sp, color = Color(0xFF78350F)) }
         }
-        if (st.results.isNotEmpty()) item { SummaryCard(st.results) }
-        items(st.results, key = { it.key }) { CardView(it) }
-        if (st.results.isEmpty() && !st.loading && st.errors.isEmpty()) {
-            item { Text(if (tokens.isEmpty()) "Select at least one instrument above." else "No data yet. Tap Refresh.") }
+        if (shown.isNotEmpty()) item { SummaryCard(shown) }
+        items(shown, key = { it.key }) { CardView(it) }
+        if (shown.isEmpty() && !st.loading && st.errors.isEmpty()) {
+            item { Text(if ((if (isMcx) mcxTokens else nseTokens).isEmpty()) "Use the button above to pick what to track." else "No data yet. Tap Refresh.") }
         }
         item {
             Text(
@@ -355,6 +373,9 @@ private fun StrikeTable(r: Analysis) {
 private fun CardView(r: Analysis) {
     var showTable by rememberSaveable(r.key) { mutableStateOf(false) }
     val s = r.stats
+    val mcx = r.spec.market == "MCX"
+    fun o(v: Double) = if (mcx) String.format(Locale.US, "%,.0f", v) else lakh(v)
+    fun os(v: Double) = if (mcx) String.format(Locale.US, "%+,.0f", v) else lakhS(v)
     val mp = r.maxPain
     val mpText = if (mp == null) "—"
     else "${f0(mp.strike)} (${String.format(Locale.US, "%+,.0f", mp.distance)} pts)"
@@ -372,10 +393,10 @@ private fun CardView(r: Analysis) {
                 listOf(
                     "Underlying" to f2(r.spot),
                     "PCR" to f2(s.pcr),
-                    "Total Call OI" to lakh(s.callOi),
-                    "Total Put OI" to lakh(s.putOi),
-                    "CE Change OI" to lakhS(s.callChg),
-                    "PE Change OI" to lakhS(s.putChg),
+                    "Total Call OI" to o(s.callOi),
+                    "Total Put OI" to o(s.putOi),
+                    "CE Change OI" to os(s.callChg),
+                    "PE Change OI" to os(s.putChg),
                     "Max Pain" to mpText,
                 ),
             )
@@ -388,10 +409,10 @@ private fun CardView(r: Analysis) {
                 "Resistances: " + (r.resistances.mapIndexed { i, p -> "R${i + 1} ${f0(p.first)}" }.joinToString(", ").ifEmpty { "—" }),
                 fontSize = 13.sp,
             )
-            RankList("Top 3 CE OI additions (+)", r.ceAdds, "No positive CE OI change.", GREEN)
-            RankList("Top 3 CE OI reductions (-)", r.ceCuts, "No negative CE OI change.", RED)
-            RankList("Top 3 PE OI additions (+)", r.peAdds, "No positive PE OI change.", GREEN)
-            RankList("Top 3 PE OI reductions (-)", r.peCuts, "No negative PE OI change.", RED)
+            RankList("Top 3 CE OI additions (+)", r.ceAdds, "No positive CE OI change.", GREEN, r.spec.market == "MCX")
+            RankList("Top 3 CE OI reductions (-)", r.ceCuts, "No negative CE OI change.", RED, r.spec.market == "MCX")
+            RankList("Top 3 PE OI additions (+)", r.peAdds, "No positive PE OI change.", GREEN, r.spec.market == "MCX")
+            RankList("Top 3 PE OI reductions (-)", r.peCuts, "No negative PE OI change.", RED, r.spec.market == "MCX")
             Text("NSE time: ${r.snapshot.nseTimestamp}", fontSize = 11.sp, color = GRAY, modifier = Modifier.padding(top = 10.dp))
             OutlinedButton(onClick = { showTable = !showTable }, modifier = Modifier.padding(top = 8.dp)) {
                 Text(if (showTable) "Hide strike table" else "Show strike table (compare with NSE)")
@@ -438,10 +459,10 @@ private fun IntradaySection(r: Analysis) {
         Spacer(Modifier.height(12.dp))
         Text("Setup conditions", fontWeight = FontWeight.SemiBold)
         setup.conditions.forEach { (name, ok) -> Text("${if (ok) "✅" else "⬜"} $name", fontSize = 14.sp) }
-        RankList("Top 3 CE OI additions (+)", r.ceAdds, "No positive CE OI change.", GREEN)
-        RankList("Top 3 CE OI reductions (-)", r.ceCuts, "No negative CE OI change.", RED)
-        RankList("Top 3 PE OI additions (+)", r.peAdds, "No positive PE OI change.", GREEN)
-        RankList("Top 3 PE OI reductions (-)", r.peCuts, "No negative PE OI change.", RED)
+        RankList("Top 3 CE OI additions (+)", r.ceAdds, "No positive CE OI change.", GREEN, r.spec.market == "MCX")
+        RankList("Top 3 CE OI reductions (-)", r.ceCuts, "No negative CE OI change.", RED, r.spec.market == "MCX")
+        RankList("Top 3 PE OI additions (+)", r.peAdds, "No positive PE OI change.", GREEN, r.spec.market == "MCX")
+        RankList("Top 3 PE OI reductions (-)", r.peCuts, "No negative PE OI change.", RED, r.spec.market == "MCX")
         Spacer(Modifier.height(12.dp))
         Text("Commentary", fontWeight = FontWeight.SemiBold)
         Text(setup.commentary, fontSize = 14.sp)
@@ -466,7 +487,7 @@ fun SettingsScreen(current: AppSettings, onApply: (AppSettings) -> String?) {
         }
         Spacer(Modifier.height(16.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Market hours only (Mon–Fri 09:15–15:30 IST)", Modifier.weight(1f))
+            Text("Market hours only (NSE 09:15–15:30, MCX 09:00–23:55 IST)", Modifier.weight(1f))
             Switch(checked = marketOnly, onCheckedChange = { marketOnly = it })
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -611,5 +632,71 @@ fun SectorsScreen(s: SectorsUi, onRefresh: () -> Unit, onCategory: (Int) -> Unit
         item { IndexBox("Indices Eligible in Derivatives", s.derivatives, s.indicesError) }
         item { ContractsBox(s, onCategory, onView) }
         item { Text("Data from NSE India. May be delayed. Not financial advice.", fontSize = 11.sp, color = GRAY) }
+    }
+}
+
+
+// ----------------------------------------------------------- MCX picker
+@Composable
+private fun McxPicker(mcxTokens: List<String>, onChange: (List<String>) -> Unit) {
+    val ctx = LocalContext.current
+    var menu by remember { mutableStateOf(false) }
+    var symbol by remember { mutableStateOf(MCX_SYMBOLS[0]) }
+    var expiry by remember { mutableStateOf("") }
+    var err by remember { mutableStateOf("") }
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp)) {
+            Text("MCX commodity options", fontWeight = FontWeight.SemiBold)
+            mcxTokens.forEach { t ->
+                Row(
+                    Modifier.fillMaxWidth().clickable { onChange(mcxTokens.filterNot { it == t }) },
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Checkbox(checked = true, onCheckedChange = { onChange(mcxTokens.filterNot { x -> x == t }) })
+                    Text(t.removePrefix("MCX:").removePrefix("mcx:"))
+                }
+            }
+            if (mcxTokens.isEmpty()) Text("Nothing added yet.", fontSize = 12.sp, color = GRAY)
+            Spacer(Modifier.height(8.dp))
+            Box {
+                OutlinedButton(onClick = { menu = true }) { Text("Commodity: $symbol  ▾") }
+                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                    MCX_SYMBOLS.forEach { s ->
+                        DropdownMenuItem(text = { Text(s) }, onClick = { symbol = s; menu = false })
+                    }
+                }
+            }
+            OutlinedTextField(
+                value = expiry, onValueChange = { expiry = it },
+                label = { Text("Expiry date, e.g. 16DEC2026") }, singleLine = true,
+                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+            )
+            Button(
+                onClick = {
+                    val d = parseMcxExpiry(expiry)
+                    if (d == null) {
+                        err = "Type the date like 16DEC2026"
+                    } else {
+                        val tok = "MCX:$symbol@${fmtDate(d)}"
+                        if (mcxTokens.any { it.equals(tok, ignoreCase = true) }) {
+                            err = "Already added"
+                        } else {
+                            onChange(mcxTokens + tok)
+                            expiry = ""
+                            err = ""
+                        }
+                    }
+                },
+                modifier = Modifier.padding(top = 8.dp),
+            ) { Text("Add") }
+            if (err.isNotEmpty()) Text(err, color = RED, fontSize = 12.sp)
+            Text(
+                "Find expiry dates on MCX: Click here",
+                color = Color(0xFF2563EB), fontSize = 13.sp, textDecoration = TextDecoration.Underline,
+                modifier = Modifier.padding(top = 10.dp).clickable {
+                    ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.mcxindia.com/market-data/option-chain")))
+                },
+            )
+        }
     }
 }
