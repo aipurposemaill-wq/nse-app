@@ -7,6 +7,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
 import java.io.IOException
@@ -27,7 +28,7 @@ class McxClient {
     private val mutex = Mutex()
     private var lastCall = 0L
 
-    private suspend fun fetch(url: String): String {
+    private suspend fun fetch(url: String, html: Boolean = false): String {
         var last = "unknown error"
         for (attempt in 1..3) {
             val wait = 1000L - (System.currentTimeMillis() - lastCall)
@@ -36,7 +37,7 @@ class McxClient {
             try {
                 val req = Request.Builder().url(url)
                     .header("User-Agent", ua)
-                    .header("Accept", "application/json, text/plain, */*")
+                    .header("Accept", if (html) "text/html,application/xhtml+xml,*/*;q=0.8" else "application/json, text/plain, */*")
                     .header("Accept-Language", "en-US,en;q=0.9")
                     .header("Referer", "https://www.mcxindia.com/market-data/option-chain")
                     .header("X-Requested-With", "XMLHttpRequest")
@@ -54,10 +55,33 @@ class McxClient {
         throw NseException("MCX request failed: $last")
     }
 
+    /** Every commodity + expiry MCX lists for options (read from the option-chain page itself). */
+    suspend fun getContracts(): List<McxContract> {
+        val html = mutex.withLock { fetch("https://www.mcxindia.com/market-data/option-chain", html = true) }
+        val m = Regex("id=\"symbol-data\"\\s+value='(.*?)'", RegexOption.DOT_MATCHES_ALL).find(html)
+            ?: throw NseException("MCX page did not contain the expiry list")
+        val arr = try {
+            JSONArray(m.groupValues[1].replace("&quot;", "\""))
+        } catch (e: JSONException) {
+            throw NseException("Could not read the MCX expiry list")
+        }
+        val out = mutableListOf<McxContract>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val sym = o.optString("Symbol", "").trim()
+            val d = parseMcxExpiry(o.optString("ExpiryDate", ""))
+            if (sym.isEmpty() || d == null) continue
+            out.add(McxContract(sym, d, o.optString("InstrumentName", "OPTFUT")))
+        }
+        if (out.isEmpty()) throw NseException("MCX expiry list was empty")
+        return out
+    }
+
     suspend fun getChain(spec: InstrumentSpec): Snapshot {
         val expiry = spec.expiry ?: throw NseException("MCX needs an expiry date")
         val exp = fmtDate(expiry).replace("-", "").lowercase(Locale.ROOT)
-        val url = "https://www.mcxindia.com/GetOptionChain?InstrumentType=optfut&Symbol=${spec.symbol}&Expiry=$exp"
+        val type = if (spec.symbol == "MCXBULLDEX") "optidx" else "optfut"
+        val url = "https://www.mcxindia.com/GetOptionChain?InstrumentType=$type&Symbol=${spec.symbol}&Expiry=$exp"
         val body = mutex.withLock { fetch(url) }
 
         var json = try {

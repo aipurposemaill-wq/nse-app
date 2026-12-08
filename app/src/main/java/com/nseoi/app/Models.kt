@@ -112,3 +112,5 @@ private val MCX_EXP_FMT: DateTimeFormatter = DateTimeFormatterBuilder()
 /** Accepts 16DEC2026, 16-Dec-2026 or 16 dec 2026. */
 fun parseMcxExpiry(text: String): LocalDate? =
     try { LocalDate.parse(text.trim().replace("-", "").replace(" ", ""), MCX_EXP_FMT) } catch (e: Exception) { null }
+
+data class McxContract(val symbol: String, val expiry: LocalDate, val instrument: String)

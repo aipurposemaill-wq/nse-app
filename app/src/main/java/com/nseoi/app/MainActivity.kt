@@ -58,6 +58,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import java.time.LocalDate
 import java.util.Locale
 
 private val GREEN = Color(0xFF16A34A)
@@ -172,12 +173,13 @@ private fun RankList(title: String, ranks: List<StrikeRank>, empty: String = "No
 fun AppRoot(vm: MainViewModel = viewModel()) {
     val st by vm.state.collectAsState()
     val sec by vm.sectors.collectAsState()
+    val mcxList by vm.mcxList.collectAsState()
     var market by rememberSaveable { mutableStateOf(if (isMarketOpen()) "NSE" else if (isMcxOpen()) "MCX" else "NSE") }
     var tab by rememberSaveable { mutableIntStateOf(0) }
 
     Column(Modifier.fillMaxSize()) {
         Text(
-            "📈 NSE Option Chain Analytics  v1.8", fontSize = 18.sp, fontWeight = FontWeight.Bold,
+            "📈 NSE Option Chain Analytics  v1.9", fontSize = 18.sp, fontWeight = FontWeight.Bold,
             modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 6.dp),
         )
         TabRow(selectedTabIndex = tab) {
@@ -186,7 +188,7 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
             }
         }
         when (tab) {
-            0 -> DashboardScreen(st, vm::refreshNow, vm::setInstruments, market) { market = it }
+            0 -> DashboardScreen(st, vm::refreshNow, vm::setInstruments, market, { market = it }, mcxList, vm::loadMcxList)
             1 -> IntradayScreen(st)
             2 -> SectorsScreen(sec, vm::refreshSectorsNow, vm::setContractsCategory, vm::setContractsView)
             else -> SettingsScreen(st.settings, vm::applySettings)
@@ -253,6 +255,7 @@ private fun InstrumentPicker(tokens: List<String>, onChange: (List<String>) -> U
 fun DashboardScreen(
     st: UiState, onRefresh: () -> Unit, onSelect: (List<String>) -> Unit,
     market: String, onMarket: (String) -> Unit,
+    mcxList: McxList, onReloadMcx: () -> Unit,
 ) {
     var pickerOpen by rememberSaveable { mutableStateOf(false) }
     val tokens = tokensOf(st.settings.instruments)
@@ -286,7 +289,7 @@ fun DashboardScreen(
             }
         }
         if (pickerOpen) item {
-            if (isMcx) McxPicker(mcxTokens) { onSelect(nseTokens + it) }
+            if (isMcx) McxPicker(mcxTokens, mcxList, onReloadMcx) { onSelect(nseTokens + it) }
             else InstrumentPicker(nseTokens) { onSelect(it + mcxTokens) }
         }
         if (st.loading) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
@@ -638,12 +641,23 @@ fun SectorsScreen(s: SectorsUi, onRefresh: () -> Unit, onCategory: (Int) -> Unit
 
 // ----------------------------------------------------------- MCX picker
 @Composable
-private fun McxPicker(mcxTokens: List<String>, onChange: (List<String>) -> Unit) {
+private fun McxPicker(
+    mcxTokens: List<String>, list: McxList, onReload: () -> Unit, onChange: (List<String>) -> Unit,
+) {
     val ctx = LocalContext.current
     var menu by remember { mutableStateOf(false) }
-    var symbol by remember { mutableStateOf(MCX_SYMBOLS[0]) }
-    var expiry by remember { mutableStateOf("") }
+    var expMenu by remember { mutableStateOf(false) }
+    var symbol by remember { mutableStateOf("") }
+    var pickedExpiry by remember { mutableStateOf<LocalDate?>(null) }
+    var expiryText by remember { mutableStateOf("") }
     var err by remember { mutableStateOf("") }
+
+    val haveList = list.items.isNotEmpty()
+    val symbols = if (haveList) list.items.map { it.symbol }.distinct().sorted() else MCX_SYMBOLS
+    val sym = if (symbol in symbols) symbol else symbols.first()
+    val expiries = list.items.filter { it.symbol == sym }.map { it.expiry }.distinct().sorted()
+    val expiry = pickedExpiry?.takeIf { it in expiries } ?: expiries.firstOrNull()
+
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp)) {
             Text("MCX commodity options", fontWeight = FontWeight.SemiBold)
@@ -658,31 +672,56 @@ private fun McxPicker(mcxTokens: List<String>, onChange: (List<String>) -> Unit)
             }
             if (mcxTokens.isEmpty()) Text("Nothing added yet.", fontSize = 12.sp, color = GRAY)
             Spacer(Modifier.height(8.dp))
+
             Box {
-                OutlinedButton(onClick = { menu = true }) { Text("Commodity: $symbol  ▾") }
+                OutlinedButton(onClick = { menu = true }) { Text("Commodity: $sym  ▾") }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                    MCX_SYMBOLS.forEach { s ->
-                        DropdownMenuItem(text = { Text(s) }, onClick = { symbol = s; menu = false })
+                    symbols.forEach { s ->
+                        DropdownMenuItem(
+                            text = { Text(s) },
+                            onClick = { symbol = s; pickedExpiry = null; menu = false },
+                        )
                     }
                 }
             }
-            OutlinedTextField(
-                value = expiry, onValueChange = { expiry = it },
-                label = { Text("Expiry date, e.g. 16DEC2026") }, singleLine = true,
-                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-            )
+            if (haveList) {
+                Box(Modifier.padding(top = 6.dp)) {
+                    OutlinedButton(onClick = { expMenu = true }) {
+                        Text("Expiry: ${if (expiry == null) "-" else fmtDate(expiry)}  ▾")
+                    }
+                    DropdownMenu(expanded = expMenu, onDismissRequest = { expMenu = false }) {
+                        expiries.forEach { d ->
+                            DropdownMenuItem(
+                                text = { Text(fmtDate(d)) },
+                                onClick = { pickedExpiry = d; expMenu = false },
+                            )
+                        }
+                    }
+                }
+            } else {
+                Text(
+                    if (list.loading) "Loading MCX expiry list…" else "Expiry list not loaded (${list.error ?: "waiting"}). Type the date instead.",
+                    fontSize = 12.sp, color = GRAY, modifier = Modifier.padding(top = 6.dp),
+                )
+                OutlinedButton(onClick = onReload) { Text("Reload list") }
+                OutlinedTextField(
+                    value = expiryText, onValueChange = { expiryText = it },
+                    label = { Text("Expiry date, e.g. 16DEC2026") }, singleLine = true,
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                )
+            }
             Button(
                 onClick = {
-                    val d = parseMcxExpiry(expiry)
+                    val d = if (haveList) expiry else parseMcxExpiry(expiryText)
                     if (d == null) {
-                        err = "Type the date like 16DEC2026"
+                        err = "Choose or type an expiry date"
                     } else {
-                        val tok = "MCX:$symbol@${fmtDate(d)}"
+                        val tok = "MCX:$sym@${fmtDate(d)}"
                         if (mcxTokens.any { it.equals(tok, ignoreCase = true) }) {
                             err = "Already added"
                         } else {
                             onChange(mcxTokens + tok)
-                            expiry = ""
+                            expiryText = ""
                             err = ""
                         }
                     }
@@ -691,7 +730,7 @@ private fun McxPicker(mcxTokens: List<String>, onChange: (List<String>) -> Unit)
             ) { Text("Add") }
             if (err.isNotEmpty()) Text(err, color = RED, fontSize = 12.sp)
             Text(
-                "Find expiry dates on MCX: Click here",
+                "MCX page: Click here",
                 color = Color(0xFF2563EB), fontSize = 13.sp, textDecoration = TextDecoration.Underline,
                 modifier = Modifier.padding(top = 10.dp).clickable {
                     ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.mcxindia.com/market-data/option-chain")))

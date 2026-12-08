@@ -47,6 +47,8 @@ val ACTIVE_VIEWS = listOf(
     "Most Active Contracts by OI" to "oi",
 )
 
+data class McxList(val items: List<McxContract> = emptyList(), val error: String? = null, val loading: Boolean = false)
+
 data class SectorsUi(
     val sectoral: List<IndexRow> = emptyList(),
     val derivatives: List<IndexRow> = emptyList(),
@@ -76,6 +78,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val prefs = app.getSharedPreferences("nse_settings", Context.MODE_PRIVATE)
     private val client = NseClient()
     private val mcx = McxClient()
+    private val _mcxList = MutableStateFlow(McxList())
+    val mcxList: StateFlow<McxList> = _mcxList.asStateFlow()
     private val refreshLock = Mutex()
     private val pcrHistory = mutableMapOf<String, MutableList<Pair<String, Double?>>>()
     private var loop: Job? = null
@@ -91,6 +95,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     init {
         startLoop()
         startSectorsLoop()
+        loadMcxList()
     }
 
     private fun startSectorsLoop() {
@@ -192,6 +197,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 first = false
                 delay(s.refreshMinutes * 60_000L)
+            }
+        }
+    }
+
+    fun loadMcxList() {
+        viewModelScope.launch {
+            _mcxList.update { it.copy(loading = true, error = null) }
+            try {
+                _mcxList.value = McxList(mcx.getContracts())
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _mcxList.value = McxList(emptyList(), e.message ?: e.toString())
             }
         }
     }
