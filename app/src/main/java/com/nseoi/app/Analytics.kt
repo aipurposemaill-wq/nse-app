@@ -45,6 +45,8 @@ data class Analysis(
     val breadthNote: String? = null,
     val ceCuts: List<StrikeRank> = emptyList(),
     val peCuts: List<StrikeRank> = emptyList(),
+    val ceTop2: List<StrikeRank> = emptyList(),
+    val peTop2: List<StrikeRank> = emptyList(),
 ) {
     val key: String get() = spec.key
     val label: String get() = spec.symbol
@@ -104,6 +106,14 @@ fun topByNegativeChangeOi(rows: List<StrikeRow>, ce: Boolean, n: Int = 3): List<
         if (l == null || l.chgOi >= 0) null
         else StrikeRank(r.strike, l.chgOi, l.oi, l.priceChg, classifyFlow(l.chgOi, l.priceChg))
     }.sortedBy { it.changeOi }.take(n)
+
+/** The 2 strikes with the biggest OI change (up or down), by size of change. */
+fun topTwoByAbsChange(rows: List<StrikeRow>, ce: Boolean): List<StrikeRank> =
+    rows.mapNotNull { r ->
+        val l = legOf(r, ce)
+        if (l == null || l.chgOi == 0.0) null
+        else StrikeRank(r.strike, l.chgOi, l.oi, l.priceChg, classifyFlow(l.chgOi, l.priceChg))
+    }.sortedByDescending { kotlin.math.abs(it.changeOi) }.take(2)
 
 fun topByOi(rows: List<StrikeRow>, ce: Boolean, n: Int = 3): List<Pair<Double, Double>> =
     rows.mapNotNull { r ->
@@ -232,6 +242,8 @@ fun analyze(snapshot: Snapshot, prevPcr: Double?): Analysis {
         peAdds = topByChangeOi(rows, false),
         ceCuts = topByNegativeChangeOi(rows, true),
         peCuts = topByNegativeChangeOi(rows, false),
+        ceTop2 = topTwoByAbsChange(rows, true),
+        peTop2 = topTwoByAbsChange(rows, false),
         setup = setup,
     )
 }

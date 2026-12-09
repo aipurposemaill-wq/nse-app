@@ -8,6 +8,7 @@ import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -39,6 +40,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
+import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -66,12 +68,23 @@ private val RED = Color(0xFFDC2626)
 private val GRAY = Color(0xFF6B7280)
 private val AMBER = Color(0xFFF59E0B)
 
+private val LightColors = lightColorScheme(
+    primary = Color(0xFF1D4ED8), onPrimary = Color.White,
+    background = Color(0xFFF1F5F9), surface = Color.White, onSurface = Color(0xFF0F172A),
+    surfaceVariant = Color(0xFFE2E8F0),
+)
+private val DarkColors = darkColorScheme(
+    primary = Color(0xFF60A5FA), onPrimary = Color(0xFF0B1220),
+    background = Color(0xFF0B1220), surface = Color(0xFF111A2E), onSurface = Color(0xFFE2E8F0),
+    surfaceVariant = Color(0xFF1E293B),
+)
+
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
-            MaterialTheme(colorScheme = lightColorScheme()) {
-                Surface(Modifier.fillMaxSize()) { AppRoot() }
+            MaterialTheme(colorScheme = if (isSystemInDarkTheme()) DarkColors else LightColors) {
+                Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) { AppRoot() }
             }
         }
     }
@@ -179,7 +192,7 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
 
     Column(Modifier.fillMaxSize()) {
         Text(
-            "📈 NSE Option Chain Analytics  v2.0", fontSize = 18.sp, fontWeight = FontWeight.Bold,
+            "📈 NSE Option Chain Analytics  v2.1", fontSize = 18.sp, fontWeight = FontWeight.Bold,
             modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 6.dp),
         )
         TabRow(selectedTabIndex = tab) {
@@ -277,15 +290,14 @@ fun DashboardScreen(
             }
         }
         item {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Choice("NSE", !isMcx) { onMarket("NSE") }
                 Choice("MCX", isMcx) { onMarket("MCX") }
-            }
-        }
-        item {
-            OutlinedButton(onClick = { pickerOpen = !pickerOpen }, modifier = Modifier.fillMaxWidth()) {
-                val n = if (isMcx) mcxTokens.size else nseTokens.size
-                Text(if (pickerOpen) "Hide instrument list" else "Select ${if (isMcx) "MCX commodities" else "instruments"} ($n selected)")
+                Spacer(Modifier.weight(1f))
+                OutlinedButton(onClick = { pickerOpen = !pickerOpen }) {
+                    val n = if (isMcx) mcxTokens.size else nseTokens.size
+                    Text(if (pickerOpen) "Close" else "Select ($n)")
+                }
             }
         }
         if (pickerOpen) item {
@@ -302,7 +314,10 @@ fun DashboardScreen(
                 colors = CardDefaults.cardColors(containerColor = Color(0xFFFEF3C7)),
             ) { Text("${e.key}: ${e.value}", Modifier.padding(12.dp), fontSize = 12.sp, color = Color(0xFF78350F)) }
         }
-        if (shown.isNotEmpty()) item { SummaryCard(shown) }
+        if (shown.isNotEmpty()) {
+            item { OiOverview(shown) }
+            item { SummaryCard(shown) }
+        }
         items(shown, key = { it.key }) { CardView(it) }
         if (shown.isEmpty() && !st.loading && st.errors.isEmpty()) {
             item { Text(if ((if (isMcx) mcxTokens else nseTokens).isEmpty()) "Use the button above to pick what to track." else "No data yet. Tap Refresh.") }
@@ -374,36 +389,36 @@ private fun StrikeTable(r: Analysis) {
 
 @Composable
 private fun CardView(r: Analysis) {
-    var showTable by rememberSaveable(r.key) { mutableStateOf(false) }
+    var details by rememberSaveable(r.key) { mutableStateOf(false) }
     val s = r.stats
     val mcx = r.spec.market == "MCX"
     fun o(v: Double) = if (mcx) String.format(Locale.US, "%,.0f", v) else lakh(v)
-    fun os(v: Double) = if (mcx) String.format(Locale.US, "%+,.0f", v) else lakhS(v)
     val mp = r.maxPain
-    val mpText = if (mp == null) "—"
-    else "${f0(mp.strike)} (${String.format(Locale.US, "%+,.0f", mp.distance)} pts)"
-    Card(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(16.dp)) {
+    val mpText = if (mp == null) "—" else "${f0(mp.strike)} (${String.format(Locale.US, "%+,.0f", mp.distance)} pts)"
+    Card(
+        Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+    ) {
+        Column(Modifier.padding(14.dp)) {
             Row(verticalAlignment = Alignment.Top) {
                 Column(Modifier.weight(1f)) {
                     Text(r.label, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold)
-                    Text("Expiry ${r.expiryText}", fontSize = 12.sp, color = GRAY)
+                    Text("Expiry ${r.expiryText}  ·  Underlying ${f2(r.spot)}", fontSize = 12.sp, color = GRAY)
                 }
                 Pill(r.bias.name, biasColor(r.bias))
             }
             BreadthRow(r.breadth, r.breadthNote)
+            OiChangeTable(r)
             MetricGrid(
                 listOf(
-                    "Underlying" to f2(r.spot),
                     "PCR" to f2(s.pcr),
+                    "Max Pain" to mpText,
                     "Total Call OI" to o(s.callOi),
                     "Total Put OI" to o(s.putOi),
-                    "CE Change OI" to os(s.callChg),
-                    "PE Change OI" to os(s.putChg),
-                    "Max Pain" to mpText,
                 ),
             )
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(8.dp))
             Text(
                 "Supports: " + (r.supports.mapIndexed { i, p -> "S${i + 1} ${f0(p.first)}" }.joinToString(", ").ifEmpty { "—" }),
                 fontSize = 13.sp,
@@ -412,15 +427,17 @@ private fun CardView(r: Analysis) {
                 "Resistances: " + (r.resistances.mapIndexed { i, p -> "R${i + 1} ${f0(p.first)}" }.joinToString(", ").ifEmpty { "—" }),
                 fontSize = 13.sp,
             )
-            RankList("Top 3 CE OI additions (+)", r.ceAdds, "No positive CE OI change.", GREEN, r.spec.market == "MCX")
-            RankList("Top 3 CE OI reductions (-)", r.ceCuts, "No negative CE OI change.", RED, r.spec.market == "MCX")
-            RankList("Top 3 PE OI additions (+)", r.peAdds, "No positive PE OI change.", GREEN, r.spec.market == "MCX")
-            RankList("Top 3 PE OI reductions (-)", r.peCuts, "No negative PE OI change.", RED, r.spec.market == "MCX")
-            Text("NSE time: ${r.snapshot.nseTimestamp}", fontSize = 11.sp, color = GRAY, modifier = Modifier.padding(top = 10.dp))
-            OutlinedButton(onClick = { showTable = !showTable }, modifier = Modifier.padding(top = 8.dp)) {
-                Text(if (showTable) "Hide strike table" else "Show strike table (compare with NSE)")
+            OutlinedButton(onClick = { details = !details }, modifier = Modifier.padding(top = 8.dp)) {
+                Text(if (details) "Hide details" else "Show details (top 3 lists, strike table)")
             }
-            if (showTable) StrikeTable(r)
+            if (details) {
+                RankList("Top 3 CE OI additions (+)", r.ceAdds, "No positive CE OI change.", GREEN, mcx)
+                RankList("Top 3 CE OI reductions (-)", r.ceCuts, "No negative CE OI change.", RED, mcx)
+                RankList("Top 3 PE OI additions (+)", r.peAdds, "No positive PE OI change.", GREEN, mcx)
+                RankList("Top 3 PE OI reductions (-)", r.peCuts, "No negative PE OI change.", RED, mcx)
+                StrikeTable(r)
+                Text("Data time: ${r.snapshot.nseTimestamp}", fontSize = 11.sp, color = GRAY, modifier = Modifier.padding(top = 10.dp))
+            }
         }
     }
 }
@@ -449,6 +466,7 @@ private fun IntradaySection(r: Analysis) {
         Spacer(Modifier.height(6.dp))
         Pill(setup.setup, setupColor(setup.setup))
         BreadthRow(r.breadth, r.breadthNote)
+        OiChangeTable(r)
         Spacer(Modifier.height(8.dp))
         MetricGrid(
             listOf(
@@ -736,6 +754,108 @@ private fun McxPicker(
                     ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.mcxindia.com/market-data/option-chain")))
                 },
             )
+        }
+    }
+}
+
+
+// ------------------------------------------------- intraday OI change
+private fun arrow(v: Double): String = when {
+    v > 0 -> "▲"
+    v < 0 -> "▼"
+    else -> "•"
+}
+
+private fun arrowColor(v: Double): Color = when {
+    v > 0 -> GREEN
+    v < 0 -> RED
+    else -> GRAY
+}
+
+private fun chgText(v: Double, mcx: Boolean): String =
+    if (mcx) String.format(Locale.US, "%+,.0f", v) else lakhS(v)
+
+@Composable
+private fun OiSideRow(label: String, total: Double, tops: List<StrikeRank>, mcx: Boolean) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 5.dp, horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, Modifier.weight(0.7f), fontWeight = FontWeight.Bold, fontSize = 13.sp)
+        Column(Modifier.weight(1.5f), horizontalAlignment = Alignment.End) {
+            Text(arrow(total), color = arrowColor(total), fontSize = 14.sp, fontWeight = FontWeight.Bold)
+            Text(chgText(total, mcx), color = arrowColor(total), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        }
+        for (i in 0..1) {
+            val t = tops.getOrNull(i)
+            Column(Modifier.weight(1.5f), horizontalAlignment = Alignment.End) {
+                if (t == null) {
+                    Text("—", fontSize = 12.sp, color = GRAY)
+                } else {
+                    Text("${arrow(t.changeOi)} ${f0(t.strike)}", color = arrowColor(t.changeOi), fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    Text(chgText(t.changeOi, mcx), color = arrowColor(t.changeOi), fontSize = 11.sp)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun OiChangeTable(r: Analysis) {
+    val mcx = r.spec.market == "MCX"
+    Column(Modifier.fillMaxWidth().padding(top = 10.dp)) {
+        Text(
+            "INTRADAY OI CHANGE  (▲ up  ▼ down)  ·  ${if (mcx) "lots" else "lakh"}",
+            fontSize = 10.sp, fontWeight = FontWeight.Bold, color = GRAY,
+        )
+        Row(Modifier.fillMaxWidth().padding(top = 4.dp).background(Color(0x22808080)).padding(vertical = 3.dp, horizontal = 4.dp)) {
+            Text("", Modifier.weight(0.7f))
+            Text("TOTAL", Modifier.weight(1.5f), fontSize = 10.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.End)
+            Text("TOP STRIKE 1", Modifier.weight(1.5f), fontSize = 10.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.End)
+            Text("TOP STRIKE 2", Modifier.weight(1.5f), fontSize = 10.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.End)
+        }
+        OiSideRow("CE", r.stats.callChg, r.ceTop2, mcx)
+        OiSideRow("PE", r.stats.putChg, r.peTop2, mcx)
+    }
+}
+
+@Composable
+private fun OiOverview(items: List<Analysis>) {
+    val w = listOf(1.5f, 1.3f, 1.3f, 1.4f, 1.4f)
+    Card(
+        Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+    ) {
+        Column(Modifier.padding(12.dp)) {
+            Text("Intraday OI change at a glance", fontWeight = FontWeight.SemiBold)
+            Text("▲ increase   ▼ decrease   ·   top 2 strikes = biggest changes", fontSize = 10.sp, color = GRAY)
+            Spacer(Modifier.height(6.dp))
+            Row(Modifier.fillMaxWidth().background(Color(0x22808080)).padding(vertical = 3.dp)) {
+                listOf("NAME", "CE TOTAL", "PE TOTAL", "CE TOP 2", "PE TOP 2").forEachIndexed { i, t ->
+                    Text(
+                        t, Modifier.weight(w[i]), fontSize = 9.sp, fontWeight = FontWeight.Bold,
+                        textAlign = if (i == 0) TextAlign.Start else TextAlign.End,
+                    )
+                }
+            }
+            items.forEach { r ->
+                val mcx = r.spec.market == "MCX"
+                Row(Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalAlignment = Alignment.Top) {
+                    Text(r.label, Modifier.weight(w[0]), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    Column(Modifier.weight(w[1]), horizontalAlignment = Alignment.End) {
+                        Text("${arrow(r.stats.callChg)} ${chgText(r.stats.callChg, mcx)}", fontSize = 11.sp, color = arrowColor(r.stats.callChg), fontWeight = FontWeight.SemiBold)
+                    }
+                    Column(Modifier.weight(w[2]), horizontalAlignment = Alignment.End) {
+                        Text("${arrow(r.stats.putChg)} ${chgText(r.stats.putChg, mcx)}", fontSize = 11.sp, color = arrowColor(r.stats.putChg), fontWeight = FontWeight.SemiBold)
+                    }
+                    Column(Modifier.weight(w[3]), horizontalAlignment = Alignment.End) {
+                        if (r.ceTop2.isEmpty()) Text("—", fontSize = 10.sp, color = GRAY)
+                        r.ceTop2.forEach { t -> Text("${arrow(t.changeOi)}${f0(t.strike)}", fontSize = 10.sp, color = arrowColor(t.changeOi)) }
+                    }
+                    Column(Modifier.weight(w[4]), horizontalAlignment = Alignment.End) {
+                        if (r.peTop2.isEmpty()) Text("—", fontSize = 10.sp, color = GRAY)
+                        r.peTop2.forEach { t -> Text("${arrow(t.changeOi)}${f0(t.strike)}", fontSize = 10.sp, color = arrowColor(t.changeOi)) }
+                    }
+                }
+            }
         }
     }
 }
