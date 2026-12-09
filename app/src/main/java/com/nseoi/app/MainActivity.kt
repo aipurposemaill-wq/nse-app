@@ -179,7 +179,7 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
 
     Column(Modifier.fillMaxSize()) {
         Text(
-            "📈 NSE Option Chain Analytics  v1.9", fontSize = 18.sp, fontWeight = FontWeight.Bold,
+            "📈 NSE Option Chain Analytics  v2.0", fontSize = 18.sp, fontWeight = FontWeight.Bold,
             modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 6.dp),
         )
         TabRow(selectedTabIndex = tab) {

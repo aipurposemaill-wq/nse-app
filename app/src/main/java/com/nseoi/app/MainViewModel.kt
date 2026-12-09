@@ -77,7 +77,7 @@ fun isMarketOpen(now: ZonedDateTime = ZonedDateTime.now(IST)): Boolean {
 class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val prefs = app.getSharedPreferences("nse_settings", Context.MODE_PRIVATE)
     private val client = NseClient()
-    private val mcx = McxClient()
+    private val mcx = McxClient(app.applicationContext)
     private val _mcxList = MutableStateFlow(McxList())
     val mcxList: StateFlow<McxList> = _mcxList.asStateFlow()
     private val refreshLock = Mutex()

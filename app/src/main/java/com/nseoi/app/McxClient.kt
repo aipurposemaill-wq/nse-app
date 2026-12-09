@@ -1,68 +1,110 @@
 package com.nseoi.app
 
+import android.annotation.SuppressLint
+import android.content.Context
+import android.webkit.JavascriptInterface
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import okhttp3.OkHttpClient
-import okhttp3.Request
+import kotlinx.coroutines.withTimeout
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
-import java.io.IOException
 import java.time.Instant
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
-import java.util.concurrent.TimeUnit
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 
-/** Reads the public MCX option chain (the same data the MCX option-chain page shows). */
-class McxClient {
-    private val ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
+private const val MCX_PAGE = "https://www.mcxindia.com/market-data/option-chain"
+
+/**
+ * Reads the public MCX option chain. MCX blocks plain app requests (HTTP 403), so the requests are
+ * made from inside a hidden browser page (WebView) that has opened the MCX option-chain page first.
+ */
+class McxClient(private val appContext: Context) {
+    private val desktopUa = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
         "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
-    private val http = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(20, TimeUnit.SECONDS)
-        .build()
     private val mutex = Mutex()
-    private var lastCall = 0L
+    private val pending = ConcurrentHashMap<Int, CompletableDeferred<Pair<Int, String>>>()
+    private val counter = AtomicInteger(0)
+    private var web: WebView? = null
+    private var ready = false
 
-    private suspend fun fetch(url: String, html: Boolean = false): String {
-        var last = "unknown error"
-        for (attempt in 1..3) {
-            val wait = 1000L - (System.currentTimeMillis() - lastCall)
-            if (wait > 0) delay(wait)
-            lastCall = System.currentTimeMillis()
-            try {
-                val req = Request.Builder().url(url)
-                    .header("User-Agent", ua)
-                    .header("Accept", if (html) "text/html,application/xhtml+xml,*/*;q=0.8" else "application/json, text/plain, */*")
-                    .header("Accept-Language", "en-US,en;q=0.9")
-                    .header("Referer", "https://www.mcxindia.com/market-data/option-chain")
-                    .header("X-Requested-With", "XMLHttpRequest")
-                    .build()
-                val result = withContext(Dispatchers.IO) {
-                    http.newCall(req).execute().use { resp -> Pair(resp.code, resp.body?.string() ?: "") }
-                }
-                if (result.first == 200) return result.second
-                last = "HTTP ${result.first}"
-            } catch (e: IOException) {
-                last = "Network error: ${e.message}"
-            }
-            if (attempt < 3) delay(1500L * attempt)
+    inner class Bridge {
+        @JavascriptInterface
+        fun done(id: Int, status: Int, body: String) {
+            pending.remove(id)?.complete(Pair(status, body))
         }
-        throw NseException("MCX request failed: $last")
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private suspend fun ensureLoaded(): WebView {
+        val existing = web
+        if (existing != null && ready) return existing
+        val loaded = CompletableDeferred<Unit>()
+        val view = withContext(Dispatchers.Main) {
+            val v = web ?: WebView(appContext).also { w ->
+                w.settings.javaScriptEnabled = true
+                w.settings.domStorageEnabled = true
+                w.settings.userAgentString = desktopUa
+                w.addJavascriptInterface(Bridge(), "Android")
+                web = w
+            }
+            v.webViewClient = object : WebViewClient() {
+                override fun onPageFinished(view: WebView, url: String) {
+                    if (!loaded.isCompleted) loaded.complete(Unit)
+                }
+            }
+            v.loadUrl(MCX_PAGE)
+            v
+        }
+        try {
+            withTimeout(40_000L) { loaded.await() }
+        } catch (e: TimeoutCancellationException) {
+            throw NseException("MCX page did not load in time")
+        }
+        delay(1200L)
+        ready = true
+        return view
+    }
+
+    private suspend fun call(script: (Int) -> String): Pair<Int, String> = mutex.withLock {
+        val w = ensureLoaded()
+        val id = counter.incrementAndGet()
+        val d = CompletableDeferred<Pair<Int, String>>()
+        pending[id] = d
+        try {
+            withContext(Dispatchers.Main) { w.evaluateJavascript(script(id), null) }
+            withTimeout(30_000L) { d.await() }
+        } catch (e: TimeoutCancellationException) {
+            throw NseException("MCX did not answer in time")
+        } finally {
+            pending.remove(id)
+        }
     }
 
     /** Every commodity + expiry MCX lists for options (read from the option-chain page itself). */
     suspend fun getContracts(): List<McxContract> {
-        val html = mutex.withLock { fetch("https://www.mcxindia.com/market-data/option-chain", html = true) }
-        val m = Regex("id=\"symbol-data\"\\s+value='(.*?)'", RegexOption.DOT_MATCHES_ALL).find(html)
-            ?: throw NseException("MCX page did not contain the expiry list")
+        val res = call { id ->
+            "Android.done($id,200,(document.getElementById('symbol-data')||{value:''}).value);"
+        }
+        val raw = res.second.trim()
+        if (raw.isEmpty()) {
+            ready = false
+            throw NseException("MCX page had no expiry list (the page may be blocking the app)")
+        }
         val arr = try {
-            JSONArray(m.groupValues[1].replace("&quot;", "\""))
+            JSONArray(raw)
         } catch (e: JSONException) {
+            ready = false
             throw NseException("Could not read the MCX expiry list")
         }
         val out = mutableListOf<McxContract>()
@@ -82,12 +124,26 @@ class McxClient {
         val exp = fmtDate(expiry).replace("-", "").lowercase(Locale.ROOT)
         val type = if (spec.symbol == "MCXBULLDEX") "optidx" else "optfut"
         val url = "https://www.mcxindia.com/GetOptionChain?InstrumentType=$type&Symbol=${spec.symbol}&Expiry=$exp"
-        val body = mutex.withLock { fetch(url) }
+
+        val res = call { id ->
+            "fetch(${JSONObject.quote(url)},{credentials:'same-origin',headers:{'X-Requested-With':'XMLHttpRequest','Accept':'application/json, text/plain, */*'}})" +
+                ".then(function(r){return r.text().then(function(t){Android.done($id,r.status,t);});})" +
+                ".catch(function(e){Android.done($id,-1,String(e));});"
+        }
+        if (res.first != 200) {
+            ready = false
+            throw NseException(
+                if (res.first < 0) "MCX network error: ${res.second.take(80)}"
+                else "MCX request failed: HTTP ${res.first}",
+            )
+        }
+        val body = res.second
 
         var json = try {
             JSONObject(body)
         } catch (e: JSONException) {
-            throw NseException("MCX did not return data (possible block). Start of reply: ${body.take(60)}")
+            ready = false
+            throw NseException("MCX did not return data. Start of reply: ${body.take(60)}")
         }
         val wrapped = json.opt("d")
         if (wrapped is String) {
@@ -96,7 +152,7 @@ class McxClient {
         val data = json.optJSONArray("Data")
             ?: throw NseException("MCX reply has no 'Data' list (keys: ${json.keys().asSequence().take(6).toList()})")
         if (data.length() == 0) {
-            throw NseException("MCX returned no strikes for ${spec.symbol} ${fmtDate(expiry)}. Check the expiry date on the MCX page.")
+            throw NseException("MCX returned no strikes for ${spec.symbol} ${fmtDate(expiry)}. Check the expiry date.")
         }
 
         fun leg(o: JSONObject, p: String) = OptionLeg(
