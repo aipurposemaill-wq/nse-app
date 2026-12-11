@@ -198,7 +198,7 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
 
     Column(Modifier.fillMaxSize()) {
         Text(
-            "📈 NSE Option Chain Analytics  v2.2", fontSize = 18.sp, fontWeight = FontWeight.Bold,
+            "📈 NSE Option Chain Analytics  v2.3", fontSize = 18.sp, fontWeight = FontWeight.Bold,
             modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 6.dp),
         )
         TabRow(selectedTabIndex = tab) {
@@ -882,7 +882,7 @@ private fun SectoralChartCard(rows: List<IndexRow>, error: String?) {
         Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Color(0xFF0A1F3D))) {
             Column(Modifier.padding(12.dp)) {
                 Text("Sectoral Indices Performance", color = Color.White, fontWeight = FontWeight.SemiBold)
-                Text("Highest to lowest · swipe sideways to see all", fontSize = 10.sp, color = Color(0xFF94A3B8))
+                Text("Highest to lowest · all sectors", fontSize = 10.sp, color = Color(0xFF94A3B8))
                 Row(Modifier.padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Choice("% change", usePct) { usePct = true }
                     Choice("Points", !usePct) { usePct = false }
@@ -909,59 +909,61 @@ private fun SectoralChartCard(rows: List<IndexRow>, error: String?) {
 private fun SectorBarChart(rows: List<IndexRow>, usePct: Boolean) {
     val sorted = rows.sortedByDescending { if (usePct) it.pct else it.change }
     val values = sorted.map { if (usePct) it.pct else it.change }
-    val names = sorted.map { it.name.removePrefix("NIFTY ").trim().take(22) }
-    val slotDp = 46.dp
-    val widthDp = maxOf(slotDp * sorted.size, 320.dp)
-    Box(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
-        Canvas(Modifier.width(widthDp).height(380.dp)) {
-            val slot = slotDp.toPx()
-            val topPad = 22.dp.toPx()
-            val plotH = 180.dp.toPx()
-            val bandBottom = size.height - 4.dp.toPx()
-            val maxPos = maxOf(0.0, values.maxOrNull() ?: 0.0)
-            val maxNeg = maxOf(0.0, -(values.minOrNull() ?: 0.0))
-            val span = if (maxPos + maxNeg == 0.0) 1.0 else maxPos + maxNeg
-            val scale = (plotH / span).toFloat()
-            val zeroY = topPad + (maxPos * scale).toFloat()
-            val barW = slot * 0.62f
+    val names = sorted.map { it.name.removePrefix("NIFTY ").removeSuffix(" INDEX").trim().take(16) }
+    Canvas(Modifier.fillMaxWidth().height(300.dp)) {
+        val n = values.size
+        val slot = size.width / n
+        val topPad = 16.dp.toPx()
+        val plotH = 130.dp.toPx()
+        val bandBottom = size.height - 2.dp.toPx()
+        val maxPos = maxOf(0.0, values.maxOrNull() ?: 0.0)
+        val maxNeg = maxOf(0.0, -(values.minOrNull() ?: 0.0))
+        val span = if (maxPos + maxNeg == 0.0) 1.0 else maxPos + maxNeg
+        val scale = (plotH / span).toFloat()
+        val zeroY = topPad + (maxPos * scale).toFloat()
+        val barW = minOf(slot * 0.66f, 26.dp.toPx())
 
-            drawLine(Color(0xFF94A3B8), Offset(0f, zeroY), Offset(size.width, zeroY), strokeWidth = 1.dp.toPx())
+        fun fmt(v: Double): String = when {
+            usePct -> String.format(Locale.US, "%.1f", v)
+            kotlin.math.abs(v) >= 1000 -> String.format(Locale.US, "%.1fk", v / 1000)
+            else -> String.format(Locale.US, "%.0f", v)
+        }
 
-            val valuePaint = Paint().apply {
-                color = android.graphics.Color.WHITE
-                textSize = 12.sp.toPx()
-                textAlign = Paint.Align.CENTER
-                isAntiAlias = true
-            }
-            val labelPaint = Paint().apply {
-                color = android.graphics.Color.parseColor("#CBD5E1")
-                textSize = 10.sp.toPx()
-                textAlign = Paint.Align.LEFT
-                isAntiAlias = true
-            }
+        drawLine(Color(0xFF94A3B8), Offset(0f, zeroY), Offset(size.width, zeroY), strokeWidth = 1.dp.toPx())
 
+        val valuePaint = Paint().apply {
+            color = android.graphics.Color.WHITE
+            textSize = 9.sp.toPx()
+            textAlign = Paint.Align.CENTER
+            isAntiAlias = true
+        }
+        val labelPaint = Paint().apply {
+            color = android.graphics.Color.parseColor("#CBD5E1")
+            textSize = 9.sp.toPx()
+            textAlign = Paint.Align.LEFT
+            isAntiAlias = true
+        }
+
+        values.forEachIndexed { i, v ->
+            val cx = slot * i + slot / 2
+            val h = (kotlin.math.abs(v) * scale).toFloat().coerceAtLeast(2f)
+            val top = if (v >= 0) zeroY - h else zeroY
+            drawRect(BAR_COLORS[i % BAR_COLORS.size], Offset(cx - barW / 2, top), Size(barW, h))
+        }
+        drawIntoCanvas { c ->
+            val cv = c.nativeCanvas
             values.forEachIndexed { i, v ->
                 val cx = slot * i + slot / 2
                 val h = (kotlin.math.abs(v) * scale).toFloat().coerceAtLeast(2f)
                 val top = if (v >= 0) zeroY - h else zeroY
-                drawRect(BAR_COLORS[i % BAR_COLORS.size], Offset(cx - barW / 2, top), Size(barW, h))
-            }
-            drawIntoCanvas { c ->
-                val cv = c.nativeCanvas
-                values.forEachIndexed { i, v ->
-                    val cx = slot * i + slot / 2
-                    val h = (kotlin.math.abs(v) * scale).toFloat().coerceAtLeast(2f)
-                    val top = if (v >= 0) zeroY - h else zeroY
-                    val text = if (usePct) String.format(Locale.US, "%+.2f", v) else String.format(Locale.US, "%+,.0f", v)
-                    val y = if (v >= 0) top - 6.dp.toPx() else top + h + 14.dp.toPx()
-                    cv.drawText(text, cx, y, valuePaint)
+                val y = if (v >= 0) top - 4.dp.toPx() else top + h + 11.dp.toPx()
+                cv.drawText(fmt(v), cx, y, valuePaint)
 
-                    cv.save()
-                    cv.translate(cx + 4.dp.toPx(), bandBottom)
-                    cv.rotate(-90f)
-                    cv.drawText(names[i], 0f, 0f, labelPaint)
-                    cv.restore()
-                }
+                cv.save()
+                cv.translate(cx + 3.dp.toPx(), bandBottom)
+                cv.rotate(-90f)
+                cv.drawText(names[i], 0f, 0f, labelPaint)
+                cv.restore()
             }
         }
     }
