@@ -2,9 +2,11 @@ package com.nseoi.app
 
 import android.content.Intent
 import android.net.Uri
+import android.graphics.Paint
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -52,7 +54,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
@@ -192,7 +198,7 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
 
     Column(Modifier.fillMaxSize()) {
         Text(
-            "📈 NSE Option Chain Analytics  v2.1", fontSize = 18.sp, fontWeight = FontWeight.Bold,
+            "📈 NSE Option Chain Analytics  v2.2", fontSize = 18.sp, fontWeight = FontWeight.Bold,
             modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 6.dp),
         )
         TabRow(selectedTabIndex = tab) {
@@ -649,7 +655,7 @@ fun SectorsScreen(s: SectorsUi, onRefresh: () -> Unit, onCategory: (Int) -> Unit
             }
         }
         if (s.loading) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
-        item { IndexBox("Sectoral Indices", s.sectoral, s.indicesError) }
+        item { SectoralChartCard(s.sectoral, s.indicesError) }
         item { IndexBox("Indices Eligible in Derivatives", s.derivatives, s.indicesError) }
         item { ContractsBox(s, onCategory, onView) }
         item { Text("Data from NSE India. May be delayed. Not financial advice.", fontSize = 11.sp, color = GRAY) }
@@ -854,6 +860,107 @@ private fun OiOverview(items: List<Analysis>) {
                         if (r.peTop2.isEmpty()) Text("—", fontSize = 10.sp, color = GRAY)
                         r.peTop2.forEach { t -> Text("${arrow(t.changeOi)}${f0(t.strike)}", fontSize = 10.sp, color = arrowColor(t.changeOi)) }
                     }
+                }
+            }
+        }
+    }
+}
+
+
+// ------------------------------------------------ sectoral bar chart
+private val BAR_COLORS = listOf(
+    0xFF3B82F6, 0xFFD946EF, 0xFF14B8A6, 0xFF6366F1, 0xFFF97316, 0xFFEAB308, 0xFFEF4444, 0xFFA3E635,
+    0xFF22C55E, 0xFF8B5CF6, 0xFF2563EB, 0xFF4ADE80, 0xFFFACC15, 0xFF9CA3AF, 0xFFEC4899, 0xFF2DD4BF,
+    0xFFFB7185, 0xFF7C3AED,
+).map { Color(it) }
+
+@Composable
+private fun SectoralChartCard(rows: List<IndexRow>, error: String?) {
+    var usePct by rememberSaveable { mutableStateOf(true) }
+    var table by rememberSaveable { mutableStateOf(false) }
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Color(0xFF0A1F3D))) {
+            Column(Modifier.padding(12.dp)) {
+                Text("Sectoral Indices Performance", color = Color.White, fontWeight = FontWeight.SemiBold)
+                Text("Highest to lowest · swipe sideways to see all", fontSize = 10.sp, color = Color(0xFF94A3B8))
+                Row(Modifier.padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Choice("% change", usePct) { usePct = true }
+                    Choice("Points", !usePct) { usePct = false }
+                }
+                if (error != null) {
+                    Text("Unavailable: $error", color = Color(0xFFFCA5A5), fontSize = 11.sp)
+                } else if (rows.isEmpty()) {
+                    Text("No data yet.", color = Color.White, fontSize = 12.sp)
+                } else {
+                    SectorBarChart(rows, usePct)
+                }
+                OutlinedButton(onClick = { table = !table }, modifier = Modifier.padding(top = 8.dp)) {
+                    Text(if (table) "Hide full table" else "Show full table")
+                }
+            }
+        }
+        if (table && error == null && rows.isNotEmpty()) {
+            IndexBox("Sectoral Indices (full table)", rows, null)
+        }
+    }
+}
+
+@Composable
+private fun SectorBarChart(rows: List<IndexRow>, usePct: Boolean) {
+    val sorted = rows.sortedByDescending { if (usePct) it.pct else it.change }
+    val values = sorted.map { if (usePct) it.pct else it.change }
+    val names = sorted.map { it.name.removePrefix("NIFTY ").trim().take(22) }
+    val slotDp = 46.dp
+    val widthDp = maxOf(slotDp * sorted.size, 320.dp)
+    Box(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
+        Canvas(Modifier.width(widthDp).height(380.dp)) {
+            val slot = slotDp.toPx()
+            val topPad = 22.dp.toPx()
+            val plotH = 180.dp.toPx()
+            val bandBottom = size.height - 4.dp.toPx()
+            val maxPos = maxOf(0.0, values.maxOrNull() ?: 0.0)
+            val maxNeg = maxOf(0.0, -(values.minOrNull() ?: 0.0))
+            val span = if (maxPos + maxNeg == 0.0) 1.0 else maxPos + maxNeg
+            val scale = (plotH / span).toFloat()
+            val zeroY = topPad + (maxPos * scale).toFloat()
+            val barW = slot * 0.62f
+
+            drawLine(Color(0xFF94A3B8), Offset(0f, zeroY), Offset(size.width, zeroY), strokeWidth = 1.dp.toPx())
+
+            val valuePaint = Paint().apply {
+                color = android.graphics.Color.WHITE
+                textSize = 12.sp.toPx()
+                textAlign = Paint.Align.CENTER
+                isAntiAlias = true
+            }
+            val labelPaint = Paint().apply {
+                color = android.graphics.Color.parseColor("#CBD5E1")
+                textSize = 10.sp.toPx()
+                textAlign = Paint.Align.LEFT
+                isAntiAlias = true
+            }
+
+            values.forEachIndexed { i, v ->
+                val cx = slot * i + slot / 2
+                val h = (kotlin.math.abs(v) * scale).toFloat().coerceAtLeast(2f)
+                val top = if (v >= 0) zeroY - h else zeroY
+                drawRect(BAR_COLORS[i % BAR_COLORS.size], Offset(cx - barW / 2, top), Size(barW, h))
+            }
+            drawIntoCanvas { c ->
+                val cv = c.nativeCanvas
+                values.forEachIndexed { i, v ->
+                    val cx = slot * i + slot / 2
+                    val h = (kotlin.math.abs(v) * scale).toFloat().coerceAtLeast(2f)
+                    val top = if (v >= 0) zeroY - h else zeroY
+                    val text = if (usePct) String.format(Locale.US, "%+.2f", v) else String.format(Locale.US, "%+,.0f", v)
+                    val y = if (v >= 0) top - 6.dp.toPx() else top + h + 14.dp.toPx()
+                    cv.drawText(text, cx, y, valuePaint)
+
+                    cv.save()
+                    cv.translate(cx + 4.dp.toPx(), bandBottom)
+                    cv.rotate(-90f)
+                    cv.drawText(names[i], 0f, 0f, labelPaint)
+                    cv.restore()
                 }
             }
         }
