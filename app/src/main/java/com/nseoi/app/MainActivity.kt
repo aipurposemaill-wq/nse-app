@@ -26,7 +26,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -39,6 +41,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
+import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
@@ -193,16 +196,17 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
     val st by vm.state.collectAsState()
     val sec by vm.sectors.collectAsState()
     val mcxList by vm.mcxList.collectAsState()
+    val scr by vm.screener.collectAsState()
     var market by rememberSaveable { mutableStateOf(if (isMarketOpen()) "NSE" else if (isMcxOpen()) "MCX" else "NSE") }
     var tab by rememberSaveable { mutableIntStateOf(0) }
 
     Column(Modifier.fillMaxSize()) {
         Text(
-            "📈 NSE Option Chain Analytics  v2.3", fontSize = 18.sp, fontWeight = FontWeight.Bold,
+            "📈 NSE Option Chain Analytics  v3.0", fontSize = 18.sp, fontWeight = FontWeight.Bold,
             modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 6.dp),
         )
-        TabRow(selectedTabIndex = tab) {
-            listOf("Dashboard", "Intraday", "Sectors", "Settings").forEachIndexed { i, t ->
+        ScrollableTabRow(selectedTabIndex = tab, edgePadding = 8.dp) {
+            listOf("Dashboard", "Intraday", "Sectors", "Screener", "Settings").forEachIndexed { i, t ->
                 Tab(selected = tab == i, onClick = { tab = i }, text = { Text(t) })
             }
         }
@@ -210,6 +214,7 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
             0 -> DashboardScreen(st, vm::refreshNow, vm::setInstruments, market, { market = it }, mcxList, vm::loadMcxList)
             1 -> IntradayScreen(st)
             2 -> SectorsScreen(sec, vm::refreshSectorsNow, vm::setContractsCategory, vm::setContractsView)
+            3 -> ScreenerScreen(scr, vm::scanStocks, vm::setCriteria)
             else -> SettingsScreen(st.settings, vm::applySettings)
         }
     }
@@ -965,6 +970,207 @@ private fun SectorBarChart(rows: List<IndexRow>, usePct: Boolean) {
                 cv.drawText(names[i], 0f, 0f, labelPaint)
                 cv.restore()
             }
+        }
+    }
+}
+
+// ------------------------------------------------------------ screener
+private fun f1(v: Double?): String = if (v == null) "n/a" else String.format(Locale.US, "%.1f", v)
+
+@Composable
+private fun NumField(label: String, value: String, onChange: (String) -> Unit, modifier: Modifier = Modifier) {
+    OutlinedTextField(
+        value = value, onValueChange = onChange,
+        label = { Text(label, fontSize = 11.sp) }, singleLine = true,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+        modifier = modifier,
+    )
+}
+
+@Composable
+private fun SwitchRow(text: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(text, Modifier.weight(1f), fontSize = 13.sp)
+        Switch(checked = checked, onCheckedChange = onChange)
+    }
+}
+
+@Composable
+private fun FilterEditor(c: Criteria, onApply: (Criteria) -> Unit) {
+    fun t(v: Double?): String =
+        if (v == null) "" else if (v % 1.0 == 0.0) String.format(Locale.US, "%.0f", v) else v.toString()
+    fun p(s: String): Double? = s.trim().replace(",", "").toDoubleOrNull()
+    var pe by remember(c) { mutableStateOf(t(c.maxPe)) }
+    var roe by remember(c) { mutableStateOf(t(c.minRoe)) }
+    var de by remember(c) { mutableStateOf(t(c.maxDe)) }
+    var rg by remember(c) { mutableStateOf(t(c.minRevG)) }
+    var eg by remember(c) { mutableStateOf(t(c.minEarnG)) }
+    var rmin by remember(c) { mutableStateOf(t(c.rsiMin)) }
+    var rmax by remember(c) { mutableStateOf(t(c.rsiMax)) }
+    var nh by remember(c) { mutableStateOf(t(c.nearHighPct)) }
+    var a200 by remember(c) { mutableStateOf(c.above200) }
+    var tr by remember(c) { mutableStateOf(c.trendUp) }
+    var mc by remember(c) { mutableStateOf(c.macdBull) }
+    Card(
+        Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+    ) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("Filters (an empty box switches that filter off)", fontSize = 12.sp, color = GRAY)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                NumField("P/E max", pe, { pe = it }, Modifier.weight(1f))
+                NumField("ROE min %", roe, { roe = it }, Modifier.weight(1f))
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                NumField("Debt/Equity max (x)", de, { de = it }, Modifier.weight(1f))
+                NumField("Revenue growth min %", rg, { rg = it }, Modifier.weight(1f))
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                NumField("Earnings growth min %", eg, { eg = it }, Modifier.weight(1f))
+                NumField("Within % of 52w high", nh, { nh = it }, Modifier.weight(1f))
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                NumField("RSI min", rmin, { rmin = it }, Modifier.weight(1f))
+                NumField("RSI max", rmax, { rmax = it }, Modifier.weight(1f))
+            }
+            SwitchRow("Price above 200-day average", a200) { a200 = it }
+            SwitchRow("50-day above 200-day average", tr) { tr = it }
+            SwitchRow("MACD above signal line", mc) { mc = it }
+            Button(onClick = {
+                onApply(
+                    Criteria(
+                        maxPe = p(pe), minRoe = p(roe), maxDe = p(de), minRevG = p(rg), minEarnG = p(eg),
+                        above200 = a200, trendUp = tr, rsiMin = p(rmin), rsiMax = p(rmax),
+                        macdBull = mc, nearHighPct = p(nh),
+                    ),
+                )
+            }) { Text("Apply filters") }
+        }
+    }
+}
+
+@Composable
+private fun ScreenCard(sc: Scored) {
+    var open by rememberSaveable(sc.stock.symbol) { mutableStateOf(false) }
+    val s = sc.stock
+    Card(
+        Modifier.fillMaxWidth().clickable { open = !open },
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+    ) {
+        Column(Modifier.padding(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(s.symbol, fontSize = 17.sp, fontWeight = FontWeight.ExtraBold)
+                    val r6 = if (s.ret6m == null) "n/a" else String.format(Locale.US, "%+.1f%%", s.ret6m)
+                    Text("Price ${f2(s.price)}  ·  6-month $r6", fontSize = 12.sp, color = GRAY)
+                }
+                Pill(
+                    "${sc.score}/${sc.total}",
+                    if (sc.passAll) GREEN else if (sc.score * 2 >= sc.total) AMBER else GRAY,
+                )
+            }
+            Text(
+                "P/E ${f1(s.pe)}  ·  ROE ${f1(s.roe)}%  ·  D/E ${f1(s.de)}x  ·  RSI ${f1(s.rsi)}",
+                fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp),
+            )
+            if (open) {
+                Spacer(Modifier.height(6.dp))
+                sc.checks.forEach { ck ->
+                    val mark = when (ck.pass) { true -> "✓"; false -> "✗"; null -> "?" }
+                    val col = when (ck.pass) { true -> GREEN; false -> RED; null -> GRAY }
+                    Text("$mark  ${ck.label}  →  ${ck.value}", color = col, fontSize = 12.sp)
+                }
+                val cap = if (s.mcap == null) "n/a" else String.format(Locale("en", "IN"), "%,.0f Cr", s.mcap / 1e7)
+                Text(
+                    "Market cap $cap  ·  P/B ${f1(s.pb)}  ·  Dividend yield ${f1(s.divYield)}%",
+                    fontSize = 11.sp, color = GRAY, modifier = Modifier.padding(top = 6.dp),
+                )
+            } else {
+                Text("Tap for details", fontSize = 10.sp, color = GRAY, modifier = Modifier.padding(top = 2.dp))
+            }
+        }
+    }
+}
+
+@Composable
+fun ScreenerScreen(ui: ScreenerUi, onScan: () -> Unit, onCriteria: (Criteria) -> Unit) {
+    var edit by rememberSaveable { mutableStateOf(false) }
+    var onlyPass by rememberSaveable { mutableStateOf(false) }
+    val c = ui.criteria
+    val loaded = ui.stocks.filter { it.error == null }
+    val failed = ui.stocks.filter { it.error != null }
+    val scored = loaded.map { evaluate(it, c) }
+        .sortedWith(compareByDescending<Scored> { it.score }.thenByDescending { it.stock.ret6m ?: -999.0 })
+    val passing = scored.count { it.passAll }
+    val shown = (if (onlyPass) scored.filter { it.passAll } else scored).take(40)
+    val noFund = loaded.count { it.pe == null && it.roe == null }
+    val fundErr = loaded.firstOrNull { it.fundError != null }?.fundError
+
+    LazyColumn(
+        Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Stock screener · Nifty 100", fontWeight = FontWeight.SemiBold)
+                    Text(
+                        if (ui.running) "Scanning ${ui.done} of ${ui.total}…" else "Last scan: ${ui.lastScan}",
+                        fontSize = 12.sp, color = GRAY,
+                    )
+                }
+                Button(onClick = onScan, enabled = !ui.running) { Text(if (ui.stocks.isEmpty()) "Scan" else "Rescan") }
+            }
+        }
+        if (ui.running) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+        if (failed.isNotEmpty() && !ui.running) {
+            item {
+                Text(
+                    "${failed.size} of ${ui.stocks.size} stocks could not be loaded (for example ${failed.first().symbol}: ${failed.first().error}).",
+                    fontSize = 11.sp, color = RED,
+                )
+            }
+        }
+        if (loaded.isNotEmpty() && noFund > loaded.size / 2) {
+            item {
+                Text(
+                    "Fundamentals are missing for most stocks (${fundErr ?: "no data"}). Fundamental filters show '?' and cannot pass.",
+                    fontSize = 11.sp, color = RED,
+                )
+            }
+        }
+        item {
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Choice("Quality + Trend", c == PRESET_QUALITY) { onCriteria(PRESET_QUALITY) }
+                Choice("Value", c == PRESET_VALUE) { onCriteria(PRESET_VALUE) }
+                Choice("Momentum", c == PRESET_MOMENTUM) { onCriteria(PRESET_MOMENTUM) }
+                OutlinedButton(onClick = { edit = !edit }) { Text(if (edit) "Close" else "Edit filters") }
+            }
+        }
+        if (edit) item { FilterEditor(c) { onCriteria(it) } }
+        if (scored.isNotEmpty()) {
+            item {
+                Column {
+                    Text(
+                        "$passing of ${scored.size} stocks pass all ${scored.first().total} filters. Ranked by number of filters passed.",
+                        fontSize = 12.sp,
+                    )
+                    SwitchRow("Show only stocks that pass all filters", onlyPass) { onlyPass = it }
+                }
+            }
+        }
+        items(shown, key = { it.stock.symbol }) { ScreenCard(it) }
+        if (ui.stocks.isEmpty() && !ui.running) {
+            item { Text("Tap Scan to screen the Nifty 100 stocks. A scan takes about 2 minutes.", fontSize = 13.sp) }
+        }
+        item {
+            Text(
+                "Data: Yahoo Finance (unofficial, may be delayed or incomplete). A screener only builds a shortlist. " +
+                    "It is not a recommendation: check each company's results and news first. Not financial advice.",
+                fontSize = 11.sp, color = GRAY,
+            )
         }
     }
 }

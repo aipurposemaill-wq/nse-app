@@ -14,6 +14,10 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.coroutineScope
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.sync.withLock
 import java.time.DayOfWeek
 import java.time.LocalTime
@@ -78,6 +82,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val prefs = app.getSharedPreferences("nse_settings", Context.MODE_PRIVATE)
     private val client = NseClient()
     private val mcx = McxClient(app.applicationContext)
+    private val yahoo = YahooClient()
+    private val _screener = MutableStateFlow(ScreenerUi())
+    val screener: StateFlow<ScreenerUi> = _screener.asStateFlow()
     private val _mcxList = MutableStateFlow(McxList())
     val mcxList: StateFlow<McxList> = _mcxList.asStateFlow()
     private val refreshLock = Mutex()
@@ -197,6 +204,44 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 first = false
                 delay(s.refreshMinutes * 60_000L)
+            }
+        }
+    }
+
+    fun setCriteria(c: Criteria) {
+        _screener.update { it.copy(criteria = c) }
+    }
+
+    fun scanStocks() {
+        if (_screener.value.running) return
+        viewModelScope.launch {
+            val syms = SCREENER_UNIVERSE
+            _screener.update { it.copy(running = true, done = 0, total = syms.size, stocks = emptyList()) }
+            val results = java.util.Collections.synchronizedList(mutableListOf<StockData>())
+            val sem = Semaphore(4)
+            val counter = AtomicInteger(0)
+            try {
+                coroutineScope {
+                    for (sym in syms) {
+                        launch {
+                            sem.withPermit {
+                                val d = try {
+                                    yahoo.load(sym)
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    StockData(sym, error = e.message ?: "error")
+                                }
+                                results.add(d)
+                                val n = counter.incrementAndGet()
+                                _screener.update { it.copy(stocks = results.toList(), done = n) }
+                            }
+                        }
+                    }
+                }
+            } finally {
+                val stamp = ZonedDateTime.now(IST).format(DateTimeFormatter.ofPattern("dd-MMM HH:mm", Locale.ENGLISH))
+                _screener.update { it.copy(running = false, lastScan = "$stamp IST") }
             }
         }
     }
