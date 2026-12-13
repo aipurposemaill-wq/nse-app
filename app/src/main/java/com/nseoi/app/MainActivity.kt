@@ -202,7 +202,7 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
 
     Column(Modifier.fillMaxSize()) {
         Text(
-            "📈 NSE Option Chain Analytics  v3.1", fontSize = 18.sp, fontWeight = FontWeight.Bold,
+            "📈 NSE Option Chain Analytics  v3.2", fontSize = 18.sp, fontWeight = FontWeight.Bold,
             modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 6.dp),
         )
         ScrollableTabRow(selectedTabIndex = tab, edgePadding = 8.dp) {
@@ -1132,13 +1132,18 @@ private fun ScreenCard(sc: Scored, oi: OiSpurt?, pcr: StockPcr?, busy: Boolean, 
 fun ScreenerScreen(ui: ScreenerUi, onScan: () -> Unit, onCriteria: (Criteria) -> Unit, onPcr: (String) -> Unit) {
     var edit by rememberSaveable { mutableStateOf(false) }
     var onlyPass by rememberSaveable { mutableStateOf(false) }
+    var showRest by rememberSaveable { mutableStateOf(false) }
     val c = ui.criteria
     val loaded = ui.stocks.filter { it.error == null }
     val failed = ui.stocks.filter { it.error != null }
     val scored = loaded.map { evaluate(it, c) }
         .sortedWith(compareByDescending<Scored> { it.score }.thenByDescending { it.stock.ret6m ?: -999.0 })
     val passing = scored.count { it.passAll }
-    val shown = (if (onlyPass) scored.filter { it.passAll } else scored).take(40)
+    val ranked = if (onlyPass) scored.filter { it.passAll } else scored
+    val card: @Composable (Scored) -> Unit = { sc ->
+        val sym = sc.stock.symbol
+        ScreenCard(sc, ui.oi[sym], ui.pcr[sym], sym in ui.pcrBusy, ui.pcrErr[sym]) { onPcr(sym) }
+    }
     val noFund = loaded.count { it.pe == null && it.roe == null }
     val fundErr = loaded.firstOrNull { it.fundError != null }?.fundError
 
@@ -1163,7 +1168,7 @@ fun ScreenerScreen(ui: ScreenerUi, onScan: () -> Unit, onCriteria: (Criteria) ->
         if (ui.oiNote != null) {
             item { Text("OI list unavailable: ${ui.oiNote}", fontSize = 11.sp, color = RED) }
         } else if (ui.oi.isNotEmpty()) {
-            item { OiSpurtCard(ui.oi.values.toList(), ui.oiAsOn) }
+            item { OiSpurtCard(ui.oi.values.toList(), ui.oiAsOn, ui.pcr, ui.pcrBusy, ui.pcrErr, onPcr) }
         }
         if (failed.isNotEmpty() && !ui.running) {
             item {
@@ -1201,10 +1206,15 @@ fun ScreenerScreen(ui: ScreenerUi, onScan: () -> Unit, onCriteria: (Criteria) ->
                 }
             }
         }
-        items(shown, key = { it.stock.symbol }) { sc ->
-            val sym = sc.stock.symbol
-            ScreenCard(sc, ui.oi[sym], ui.pcr[sym], sym in ui.pcrBusy, ui.pcrErr[sym]) { onPcr(sym) }
+        items(ranked.take(5), key = { it.stock.symbol }) { card(it) }
+        if (ranked.size > 5) {
+            item {
+                OutlinedButton(onClick = { showRest = !showRest }, modifier = Modifier.fillMaxWidth()) {
+                    Text(if (showRest) "Hide remaining ${ranked.size - 5} stocks ▴" else "Show remaining ${ranked.size - 5} stocks ▾")
+                }
+            }
         }
+        if (showRest) items(ranked.drop(5), key = { it.stock.symbol }) { card(it) }
         if (ui.stocks.isEmpty() && !ui.running) {
             item { Text("Tap Scan to screen the Nifty 100 stocks. A scan takes about 2 minutes.", fontSize = 13.sp) }
         }
@@ -1222,32 +1232,56 @@ fun ScreenerScreen(ui: ScreenerUi, onScan: () -> Unit, onCriteria: (Criteria) ->
 private fun fmtInt(v: Double): String = String.format(Locale("en", "IN"), "%,.0f", v)
 
 @Composable
-private fun OiSpurtCard(all: List<OiSpurt>, asOn: String) {
-    val top = all.sortedByDescending { kotlin.math.abs(it.pct) }.take(8)
+private fun OiSpurtCard(
+    all: List<OiSpurt>, asOn: String,
+    pcr: Map<String, StockPcr>, busy: Set<String>, errs: Map<String, String>,
+    onPcr: (String) -> Unit,
+) {
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    val stocks = all.filter { it.symbol !in INDEX_SYMBOLS }.sortedByDescending { it.pct }
+    val visible = if (expanded) stocks else stocks.take(5)
     Card(
         Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
     ) {
         Column(Modifier.padding(12.dp)) {
-            Text("OI spurts · F&O stocks", fontWeight = FontWeight.SemiBold)
+            Text("OI spurts · F&O stocks (${stocks.size})", fontWeight = FontWeight.SemiBold)
             Text(
-                "Biggest % change in futures OI${if (asOn.isNotEmpty()) " · as on $asOn" else ""}",
+                "Change in futures OI, highest % first (same order as NSE)${if (asOn.isNotEmpty()) " · as on $asOn" else ""}",
                 fontSize = 10.sp, color = GRAY,
             )
+            Text("Tap a stock to load its PCR from the option chain.", fontSize = 10.sp, color = GRAY)
             Spacer(Modifier.height(6.dp))
             IRow(listOf("STOCK", "OI CHG %", "OI CHANGE", "LATEST OI"), true, bg = Color(0x22808080))
-            top.forEach { o ->
+            visible.forEach { o ->
                 val c = arrowColor(o.changeInOI)
-                IRow(
-                    listOf(
-                        o.symbol,
-                        "${arrow(o.changeInOI)} ${String.format(Locale.US, "%+.2f", o.pct)}",
-                        String.format(Locale.US, "%+,.0f", o.changeInOI),
-                        fmtInt(o.latestOI),
-                    ),
-                    false, c, setOf(1, 2),
-                )
+                val p = pcr[o.symbol]
+                val err = errs[o.symbol]
+                Column(Modifier.fillMaxWidth().clickable { onPcr(o.symbol) }) {
+                    IRow(
+                        listOf(
+                            o.symbol,
+                            "${arrow(o.changeInOI)} ${String.format(Locale.US, "%+.2f", o.pct)}",
+                            String.format(Locale.US, "%+,.0f", o.changeInOI),
+                            fmtInt(o.latestOI),
+                        ),
+                        false, c, setOf(1, 2),
+                    )
+                    if (o.symbol in busy) Text("Loading PCR…", fontSize = 10.sp, color = GRAY)
+                    if (p != null) {
+                        Text(
+                            "PCR ${f2(p.pcr)}  ·  Call OI ${fmtInt(p.callOi)}  ·  Put OI ${fmtInt(p.putOi)}  ·  expiry ${fmtDate(p.expiry)}",
+                            fontSize = 10.sp, color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                    if (err != null) Text("PCR unavailable: $err", fontSize = 10.sp, color = RED)
+                }
+            }
+            if (stocks.size > 5) {
+                OutlinedButton(onClick = { expanded = !expanded }, modifier = Modifier.padding(top = 8.dp)) {
+                    Text(if (expanded) "Hide remaining ${stocks.size - 5} ▴" else "Show remaining ${stocks.size - 5} ▾")
+                }
             }
         }
     }
