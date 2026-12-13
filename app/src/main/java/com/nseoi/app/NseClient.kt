@@ -165,6 +165,33 @@ class NseClient {
         return parseChain(payload, spec, expiry, expiries, local)
     }
 
+    /** NSE "Change in Open Interest" (OI spurts) list for F&O stocks, keyed by symbol. */
+    suspend fun getOiSpurts(): Pair<Map<String, OiSpurt>, String> {
+        val json = getJson("/api/live-analysis-oi-spurts-underlyings", emptyMap())
+        val arr = json.optJSONArray("data")
+            ?: throw NseException("OI list has no 'data' (keys: ${json.keys().asSequence().take(6).toList()})")
+        val out = LinkedHashMap<String, OiSpurt>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val sym = o.optString("symbol", "").trim()
+            if (sym.isEmpty()) continue
+            val latest = num(o.opt("latestOI"))
+            val prev = num(o.opt("prevOI"))
+            val chg = if (o.has("changeInOI")) num(o.opt("changeInOI")) else latest - prev
+            val pct = if (prev != 0.0) chg / prev * 100 else 0.0
+            out[sym] = OiSpurt(sym, latest, prev, chg, pct, num(o.opt("volume")), num(o.opt("underlyingValue")))
+        }
+        if (out.isEmpty()) throw NseException("OI list was empty")
+        return Pair(out, json.optString("timestamp", ""))
+    }
+
+    /** Put-call ratio of a stock's nearest-expiry option chain. */
+    suspend fun getStockPcr(symbol: String): StockPcr {
+        val snap = getOptionChain(InstrumentSpec(symbol, null), "nearest")
+        val st = computeStats(snap.rows)
+        return StockPcr(snap.expiry, st.pcr, st.callOi, st.putOi, st.callChg, st.putChg)
+    }
+
     private var indexCache: Pair<Long, List<IndexRow>>? = null
 
     /** All NSE indices (name, last, change, %change, P/E, P/B, dividend yield, advances/declines). */

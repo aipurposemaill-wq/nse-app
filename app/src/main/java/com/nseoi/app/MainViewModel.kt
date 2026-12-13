@@ -103,6 +103,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         startLoop()
         startSectorsLoop()
         loadMcxList()
+        viewModelScope.launch { fetchOi() }
     }
 
     private fun startSectorsLoop() {
@@ -208,6 +209,34 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private suspend fun fetchOi() {
+        try {
+            val r = client.getOiSpurts()
+            _screener.update { it.copy(oi = r.first, oiNote = null, oiAsOn = r.second) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            _screener.update { it.copy(oi = emptyMap(), oiNote = e.message ?: e.toString()) }
+        }
+    }
+
+    fun loadPcr(symbol: String) {
+        if (symbol in _screener.value.pcrBusy) return
+        viewModelScope.launch {
+            _screener.update { it.copy(pcrBusy = it.pcrBusy + symbol, pcrErr = it.pcrErr - symbol) }
+            try {
+                val p = client.getStockPcr(symbol)
+                _screener.update { it.copy(pcr = it.pcr + (symbol to p)) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _screener.update { it.copy(pcrErr = it.pcrErr + (symbol to (e.message ?: e.toString()))) }
+            } finally {
+                _screener.update { it.copy(pcrBusy = it.pcrBusy - symbol) }
+            }
+        }
+    }
+
     fun setCriteria(c: Criteria) {
         _screener.update { it.copy(criteria = c) }
     }
@@ -222,6 +251,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             val counter = AtomicInteger(0)
             try {
                 coroutineScope {
+                    launch { fetchOi() }
                     for (sym in syms) {
                         launch {
                             sem.withPermit {

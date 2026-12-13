@@ -66,9 +66,26 @@ val PRESET_MOMENTUM = Criteria(
     above200 = true, trendUp = true, rsiMin = 55.0, rsiMax = 75.0, macdBull = true, nearHighPct = 10.0,
 )
 
+/** One row of NSE's "Change in Open Interest" (OI spurts) list. */
+data class OiSpurt(
+    val symbol: String, val latestOI: Double, val prevOI: Double,
+    val changeInOI: Double, val pct: Double, val volume: Double, val price: Double,
+)
+
+data class StockPcr(
+    val expiry: java.time.LocalDate, val pcr: Double?, val callOi: Double, val putOi: Double,
+    val callChg: Double, val putChg: Double,
+)
+
 data class ScreenerUi(
     val stocks: List<StockData> = emptyList(),
     val criteria: Criteria = Criteria(),
+    val oi: Map<String, OiSpurt> = emptyMap(),
+    val oiNote: String? = null,
+    val oiAsOn: String = "",
+    val pcr: Map<String, StockPcr> = emptyMap(),
+    val pcrBusy: Set<String> = emptySet(),
+    val pcrErr: Map<String, String> = emptyMap(),
     val running: Boolean = false,
     val done: Int = 0,
     val total: Int = 0,

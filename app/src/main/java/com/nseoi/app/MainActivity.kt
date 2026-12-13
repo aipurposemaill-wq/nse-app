@@ -202,7 +202,7 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
 
     Column(Modifier.fillMaxSize()) {
         Text(
-            "📈 NSE Option Chain Analytics  v3.0", fontSize = 18.sp, fontWeight = FontWeight.Bold,
+            "📈 NSE Option Chain Analytics  v3.1", fontSize = 18.sp, fontWeight = FontWeight.Bold,
             modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 6.dp),
         )
         ScrollableTabRow(selectedTabIndex = tab, edgePadding = 8.dp) {
@@ -214,7 +214,7 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
             0 -> DashboardScreen(st, vm::refreshNow, vm::setInstruments, market, { market = it }, mcxList, vm::loadMcxList)
             1 -> IntradayScreen(st)
             2 -> SectorsScreen(sec, vm::refreshSectorsNow, vm::setContractsCategory, vm::setContractsView)
-            3 -> ScreenerScreen(scr, vm::scanStocks, vm::setCriteria)
+            3 -> ScreenerScreen(scr, vm::scanStocks, vm::setCriteria, vm::loadPcr)
             else -> SettingsScreen(st.settings, vm::applySettings)
         }
     }
@@ -1050,7 +1050,7 @@ private fun FilterEditor(c: Criteria, onApply: (Criteria) -> Unit) {
 }
 
 @Composable
-private fun ScreenCard(sc: Scored) {
+private fun ScreenCard(sc: Scored, oi: OiSpurt?, pcr: StockPcr?, busy: Boolean, err: String?, onPcr: () -> Unit) {
     var open by rememberSaveable(sc.stock.symbol) { mutableStateOf(false) }
     val s = sc.stock
     Card(
@@ -1074,6 +1074,15 @@ private fun ScreenCard(sc: Scored) {
                 "P/E ${f1(s.pe)}  ·  ROE ${f1(s.roe)}%  ·  D/E ${f1(s.de)}x  ·  RSI ${f1(s.rsi)}",
                 fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp),
             )
+            if (oi != null) {
+                Text(
+                    "Futures OI ${arrow(oi.changeInOI)} ${String.format(Locale.US, "%+.2f", oi.pct)}%  ·  OI ${fmtInt(oi.latestOI)}" +
+                        (if (pcr != null) "  ·  PCR ${f2(pcr.pcr)}" else ""),
+                    fontSize = 12.sp, color = arrowColor(oi.changeInOI), modifier = Modifier.padding(top = 2.dp),
+                )
+            } else if (pcr != null) {
+                Text("PCR ${f2(pcr.pcr)}", fontSize = 12.sp, modifier = Modifier.padding(top = 2.dp))
+            }
             if (open) {
                 Spacer(Modifier.height(6.dp))
                 sc.checks.forEach { ck ->
@@ -1086,6 +1095,32 @@ private fun ScreenCard(sc: Scored) {
                     "Market cap $cap  ·  P/B ${f1(s.pb)}  ·  Dividend yield ${f1(s.divYield)}%",
                     fontSize = 11.sp, color = GRAY, modifier = Modifier.padding(top = 6.dp),
                 )
+                Spacer(Modifier.height(8.dp))
+                Text("F&O data", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                if (oi == null) {
+                    Text("No OI data for this stock (not in the F&O list, or the OI list did not load).", fontSize = 11.sp, color = GRAY)
+                } else {
+                    Text("Futures OI ${fmtInt(oi.latestOI)}  ·  previous ${fmtInt(oi.prevOI)}", fontSize = 12.sp)
+                    Text(
+                        "${arrow(oi.changeInOI)} change ${String.format(Locale.US, "%+,.0f", oi.changeInOI)} " +
+                            "(${String.format(Locale.US, "%+.2f", oi.pct)}%)  ·  volume ${fmtInt(oi.volume)}",
+                        color = arrowColor(oi.changeInOI), fontSize = 12.sp,
+                    )
+                }
+                if (pcr != null) {
+                    Text(
+                        "PCR ${f2(pcr.pcr)}  ·  Call OI ${fmtInt(pcr.callOi)}  ·  Put OI ${fmtInt(pcr.putOi)}  ·  expiry ${fmtDate(pcr.expiry)}",
+                        fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp),
+                    )
+                    Text(
+                        "OI change today: calls ${String.format(Locale.US, "%+,.0f", pcr.callChg)}  ·  puts ${String.format(Locale.US, "%+,.0f", pcr.putChg)}",
+                        fontSize = 11.sp, color = GRAY,
+                    )
+                }
+                if (err != null) Text("PCR unavailable: $err", color = RED, fontSize = 11.sp)
+                OutlinedButton(onClick = onPcr, enabled = !busy, modifier = Modifier.padding(top = 6.dp)) {
+                    Text(if (busy) "Loading PCR…" else if (pcr == null) "Get PCR (option chain)" else "Refresh PCR")
+                }
             } else {
                 Text("Tap for details", fontSize = 10.sp, color = GRAY, modifier = Modifier.padding(top = 2.dp))
             }
@@ -1094,7 +1129,7 @@ private fun ScreenCard(sc: Scored) {
 }
 
 @Composable
-fun ScreenerScreen(ui: ScreenerUi, onScan: () -> Unit, onCriteria: (Criteria) -> Unit) {
+fun ScreenerScreen(ui: ScreenerUi, onScan: () -> Unit, onCriteria: (Criteria) -> Unit, onPcr: (String) -> Unit) {
     var edit by rememberSaveable { mutableStateOf(false) }
     var onlyPass by rememberSaveable { mutableStateOf(false) }
     val c = ui.criteria
@@ -1125,6 +1160,11 @@ fun ScreenerScreen(ui: ScreenerUi, onScan: () -> Unit, onCriteria: (Criteria) ->
             }
         }
         if (ui.running) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+        if (ui.oiNote != null) {
+            item { Text("OI list unavailable: ${ui.oiNote}", fontSize = 11.sp, color = RED) }
+        } else if (ui.oi.isNotEmpty()) {
+            item { OiSpurtCard(ui.oi.values.toList(), ui.oiAsOn) }
+        }
         if (failed.isNotEmpty() && !ui.running) {
             item {
                 Text(
@@ -1161,7 +1201,10 @@ fun ScreenerScreen(ui: ScreenerUi, onScan: () -> Unit, onCriteria: (Criteria) ->
                 }
             }
         }
-        items(shown, key = { it.stock.symbol }) { ScreenCard(it) }
+        items(shown, key = { it.stock.symbol }) { sc ->
+            val sym = sc.stock.symbol
+            ScreenCard(sc, ui.oi[sym], ui.pcr[sym], sym in ui.pcrBusy, ui.pcrErr[sym]) { onPcr(sym) }
+        }
         if (ui.stocks.isEmpty() && !ui.running) {
             item { Text("Tap Scan to screen the Nifty 100 stocks. A scan takes about 2 minutes.", fontSize = 13.sp) }
         }
@@ -1171,6 +1214,41 @@ fun ScreenerScreen(ui: ScreenerUi, onScan: () -> Unit, onCriteria: (Criteria) ->
                     "It is not a recommendation: check each company's results and news first. Not financial advice.",
                 fontSize = 11.sp, color = GRAY,
             )
+        }
+    }
+}
+
+
+private fun fmtInt(v: Double): String = String.format(Locale("en", "IN"), "%,.0f", v)
+
+@Composable
+private fun OiSpurtCard(all: List<OiSpurt>, asOn: String) {
+    val top = all.sortedByDescending { kotlin.math.abs(it.pct) }.take(8)
+    Card(
+        Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+    ) {
+        Column(Modifier.padding(12.dp)) {
+            Text("OI spurts · F&O stocks", fontWeight = FontWeight.SemiBold)
+            Text(
+                "Biggest % change in futures OI${if (asOn.isNotEmpty()) " · as on $asOn" else ""}",
+                fontSize = 10.sp, color = GRAY,
+            )
+            Spacer(Modifier.height(6.dp))
+            IRow(listOf("STOCK", "OI CHG %", "OI CHANGE", "LATEST OI"), true, bg = Color(0x22808080))
+            top.forEach { o ->
+                val c = arrowColor(o.changeInOI)
+                IRow(
+                    listOf(
+                        o.symbol,
+                        "${arrow(o.changeInOI)} ${String.format(Locale.US, "%+.2f", o.pct)}",
+                        String.format(Locale.US, "%+,.0f", o.changeInOI),
+                        fmtInt(o.latestOI),
+                    ),
+                    false, c, setOf(1, 2),
+                )
+            }
         }
     }
 }
