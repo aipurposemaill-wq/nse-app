@@ -63,7 +63,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -183,7 +187,11 @@ private fun RankList(title: String, ranks: List<StrikeRank>, empty: String = "No
     } else {
         ranks.forEach { r ->
             Text(
-                "${f0(r.strike)}  ·  ${if (mcx) String.format(Locale.US, "%+,.0f", r.changeOi) else lakhS(r.changeOi)}  ·  OI ${if (mcx) String.format(Locale.US, "%,.0f", r.currentOi) else lakh(r.currentOi)}  ·  ${r.flow.label}",
+                buildAnnotatedString {
+                    append("${f0(r.strike)}  ·  ${if (mcx) String.format(Locale.US, "%+,.0f", r.changeOi) else lakhS(r.changeOi)} ")
+                    withStyle(SpanStyle(fontSize = 9.sp)) { append(pctText(pctOf(r.changeOi, r.currentOi))) }
+                    append("  ·  OI ${if (mcx) String.format(Locale.US, "%,.0f", r.currentOi) else lakh(r.currentOi)}  ·  ${r.flow.label}")
+                },
                 fontSize = 12.sp,
             )
         }
@@ -202,7 +210,7 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
 
     Column(Modifier.fillMaxSize()) {
         Text(
-            "📈 NSE Option Chain Analytics  v3.2", fontSize = 18.sp, fontWeight = FontWeight.Bold,
+            "📈 NSE Option Chain Analytics  v3.3", fontSize = 18.sp, fontWeight = FontWeight.Bold,
             modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 6.dp),
         )
         ScrollableTabRow(selectedTabIndex = tab, edgePadding = 8.dp) {
@@ -787,12 +795,12 @@ private fun chgText(v: Double, mcx: Boolean): String =
     if (mcx) String.format(Locale.US, "%+,.0f", v) else lakhS(v)
 
 @Composable
-private fun OiSideRow(label: String, total: Double, tops: List<StrikeRank>, mcx: Boolean) {
+private fun OiSideRow(label: String, total: Double, totalOi: Double, tops: List<StrikeRank>, mcx: Boolean) {
     Row(Modifier.fillMaxWidth().padding(vertical = 5.dp, horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(label, Modifier.weight(0.7f), fontWeight = FontWeight.Bold, fontSize = 13.sp)
         Column(Modifier.weight(1.5f), horizontalAlignment = Alignment.End) {
             Text(arrow(total), color = arrowColor(total), fontSize = 14.sp, fontWeight = FontWeight.Bold)
-            Text(chgText(total, mcx), color = arrowColor(total), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            Text(withPct(chgText(total, mcx), pctOf(total, totalOi)), color = arrowColor(total), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
         }
         for (i in 0..1) {
             val t = tops.getOrNull(i)
@@ -801,7 +809,7 @@ private fun OiSideRow(label: String, total: Double, tops: List<StrikeRank>, mcx:
                     Text("—", fontSize = 12.sp, color = GRAY)
                 } else {
                     Text("${arrow(t.changeOi)} ${f0(t.strike)}", color = arrowColor(t.changeOi), fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                    Text(chgText(t.changeOi, mcx), color = arrowColor(t.changeOi), fontSize = 11.sp)
+                    Text(withPct(chgText(t.changeOi, mcx), pctOf(t.changeOi, t.currentOi), 8.sp), color = arrowColor(t.changeOi), fontSize = 11.sp)
                 }
             }
         }
@@ -822,8 +830,8 @@ private fun OiChangeTable(r: Analysis) {
             Text("TOP STRIKE 1", Modifier.weight(1.5f), fontSize = 10.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.End)
             Text("TOP STRIKE 2", Modifier.weight(1.5f), fontSize = 10.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.End)
         }
-        OiSideRow("CE", r.stats.callChg, r.ceTop2, mcx)
-        OiSideRow("PE", r.stats.putChg, r.peTop2, mcx)
+        OiSideRow("CE", r.stats.callChg, r.stats.callOi, r.ceTop2, mcx)
+        OiSideRow("PE", r.stats.putChg, r.stats.putOi, r.peTop2, mcx)
     }
 }
 
@@ -852,10 +860,10 @@ private fun OiOverview(items: List<Analysis>) {
                 Row(Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalAlignment = Alignment.Top) {
                     Text(r.label, Modifier.weight(w[0]), fontSize = 11.sp, fontWeight = FontWeight.Bold)
                     Column(Modifier.weight(w[1]), horizontalAlignment = Alignment.End) {
-                        Text("${arrow(r.stats.callChg)} ${chgText(r.stats.callChg, mcx)}", fontSize = 11.sp, color = arrowColor(r.stats.callChg), fontWeight = FontWeight.SemiBold)
+                        Text(withPct("${arrow(r.stats.callChg)} ${chgText(r.stats.callChg, mcx)}", pctOf(r.stats.callChg, r.stats.callOi), 8.sp), fontSize = 11.sp, color = arrowColor(r.stats.callChg), fontWeight = FontWeight.SemiBold)
                     }
                     Column(Modifier.weight(w[2]), horizontalAlignment = Alignment.End) {
-                        Text("${arrow(r.stats.putChg)} ${chgText(r.stats.putChg, mcx)}", fontSize = 11.sp, color = arrowColor(r.stats.putChg), fontWeight = FontWeight.SemiBold)
+                        Text(withPct("${arrow(r.stats.putChg)} ${chgText(r.stats.putChg, mcx)}", pctOf(r.stats.putChg, r.stats.putOi), 8.sp), fontSize = 11.sp, color = arrowColor(r.stats.putChg), fontWeight = FontWeight.SemiBold)
                     }
                     Column(Modifier.weight(w[3]), horizontalAlignment = Alignment.End) {
                         if (r.ceTop2.isEmpty()) Text("—", fontSize = 10.sp, color = GRAY)
@@ -1285,4 +1293,21 @@ private fun OiSpurtCard(
             }
         }
     }
+}
+
+
+// ------------------------------------------- OI change as % of day-start OI
+/** OI at the start of the day = current OI minus today's change. Returns null if that was zero. */
+private fun pctOf(change: Double, current: Double): Double? {
+    val start = current - change
+    return if (start > 0.0) change / start * 100 else null
+}
+
+private fun pctText(p: Double?): String =
+    if (p == null) "(new)" else "(" + String.format(Locale.US, "%+.1f%%", p) + ")"
+
+private fun withPct(main: String, pct: Double?, small: TextUnit = 9.sp) = buildAnnotatedString {
+    append(main)
+    append(" ")
+    withStyle(SpanStyle(fontSize = small, fontWeight = FontWeight.Normal)) { append(pctText(pct)) }
 }
