@@ -210,7 +210,7 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
 
     Column(Modifier.fillMaxSize()) {
         Text(
-            "📈 NSE Option Chain Analytics  v3.3", fontSize = 18.sp, fontWeight = FontWeight.Bold,
+            "📈 NSE Option Chain Analytics  v3.4", fontSize = 18.sp, fontWeight = FontWeight.Bold,
             modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 6.dp),
         )
         ScrollableTabRow(selectedTabIndex = tab, edgePadding = 8.dp) {
@@ -222,7 +222,7 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
             0 -> DashboardScreen(st, vm::refreshNow, vm::setInstruments, market, { market = it }, mcxList, vm::loadMcxList)
             1 -> IntradayScreen(st)
             2 -> SectorsScreen(sec, vm::refreshSectorsNow, vm::setContractsCategory, vm::setContractsView)
-            3 -> ScreenerScreen(scr, vm::scanStocks, vm::setCriteria, vm::loadPcr)
+            3 -> ScreenerScreen(scr, vm::scanStocks, vm::setCriteria, vm::loadPcr, vm::loadNews)
             else -> SettingsScreen(st.settings, vm::applySettings)
         }
     }
@@ -1016,6 +1016,8 @@ private fun FilterEditor(c: Criteria, onApply: (Criteria) -> Unit) {
     var rmin by remember(c) { mutableStateOf(t(c.rsiMin)) }
     var rmax by remember(c) { mutableStateOf(t(c.rsiMax)) }
     var nh by remember(c) { mutableStateOf(t(c.nearHighPct)) }
+    var pmin by remember(c) { mutableStateOf(t(c.pcrMin)) }
+    var pmax by remember(c) { mutableStateOf(t(c.pcrMax)) }
     var a200 by remember(c) { mutableStateOf(c.above200) }
     var tr by remember(c) { mutableStateOf(c.trendUp) }
     var mc by remember(c) { mutableStateOf(c.macdBull) }
@@ -1041,6 +1043,10 @@ private fun FilterEditor(c: Criteria, onApply: (Criteria) -> Unit) {
                 NumField("RSI min", rmin, { rmin = it }, Modifier.weight(1f))
                 NumField("RSI max", rmax, { rmax = it }, Modifier.weight(1f))
             }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                NumField("PCR min", pmin, { pmin = it }, Modifier.weight(1f))
+                NumField("PCR max", pmax, { pmax = it }, Modifier.weight(1f))
+            }
             SwitchRow("Price above 200-day average", a200) { a200 = it }
             SwitchRow("50-day above 200-day average", tr) { tr = it }
             SwitchRow("MACD above signal line", mc) { mc = it }
@@ -1049,7 +1055,7 @@ private fun FilterEditor(c: Criteria, onApply: (Criteria) -> Unit) {
                     Criteria(
                         maxPe = p(pe), minRoe = p(roe), maxDe = p(de), minRevG = p(rg), minEarnG = p(eg),
                         above200 = a200, trendUp = tr, rsiMin = p(rmin), rsiMax = p(rmax),
-                        macdBull = mc, nearHighPct = p(nh),
+                        macdBull = mc, nearHighPct = p(nh), pcrMin = p(pmin), pcrMax = p(pmax),
                     ),
                 )
             }) { Text("Apply filters") }
@@ -1058,8 +1064,12 @@ private fun FilterEditor(c: Criteria, onApply: (Criteria) -> Unit) {
 }
 
 @Composable
-private fun ScreenCard(sc: Scored, oi: OiSpurt?, pcr: StockPcr?, busy: Boolean, err: String?, onPcr: () -> Unit) {
+private fun ScreenCard(
+    sc: Scored, oi: OiSpurt?, pcr: StockPcr?, busy: Boolean, err: String?,
+    news: NewsSummary?, newsBusy: Boolean, newsErr: String?, onPcr: () -> Unit, onNews: () -> Unit,
+) {
     var open by rememberSaveable(sc.stock.symbol) { mutableStateOf(false) }
+    val ctx = LocalContext.current
     val s = sc.stock
     Card(
         Modifier.fillMaxWidth().clickable { open = !open },
@@ -1079,17 +1089,27 @@ private fun ScreenCard(sc: Scored, oi: OiSpurt?, pcr: StockPcr?, busy: Boolean, 
                 )
             }
             Text(
-                "P/E ${f1(s.pe)}  ·  ROE ${f1(s.roe)}%  ·  D/E ${f1(s.de)}x  ·  RSI ${f1(s.rsi)}",
+                "P/E ${f1(s.pe)}  ·  ROE ${f1(s.roe)}%  ·  D/E ${f1(s.de)}x  ·  RSI ${f1(s.rsi)}  ·  PCR ${f2(pcr?.pcr)}",
                 fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp),
             )
             if (oi != null) {
                 Text(
-                    "Futures OI ${arrow(oi.changeInOI)} ${String.format(Locale.US, "%+.2f", oi.pct)}%  ·  OI ${fmtInt(oi.latestOI)}" +
-                        (if (pcr != null) "  ·  PCR ${f2(pcr.pcr)}" else ""),
+                    "Futures OI ${arrow(oi.changeInOI)} ${String.format(Locale.US, "%+.2f", oi.pct)}%  ·  OI ${fmtInt(oi.latestOI)}",
                     fontSize = 12.sp, color = arrowColor(oi.changeInOI), modifier = Modifier.padding(top = 2.dp),
                 )
-            } else if (pcr != null) {
-                Text("PCR ${f2(pcr.pcr)}", fontSize = 12.sp, modifier = Modifier.padding(top = 2.dp))
+            }
+            Text(
+                "Risk ${riskLabel(s.vol)}  ·  volatility ${f1(s.vol)}%  ·  1-year max fall ${f1(s.maxDd)}%",
+                fontSize = 11.sp, color = riskColor(s.vol), modifier = Modifier.padding(top = 2.dp),
+            )
+            if (news != null) {
+                Text(
+                    "News this month: ${news.label}  (▲ ${news.pos}  ▼ ${news.neg}  of ${news.total})",
+                    fontSize = 11.sp, color = newsColor(news.label), modifier = Modifier.padding(top = 2.dp),
+                )
+            }
+            if (sc.fundPass) {
+                Text("✓ Passes all fundamental filters", fontSize = 11.sp, color = GREEN, modifier = Modifier.padding(top = 2.dp))
             }
             if (open) {
                 Spacer(Modifier.height(6.dp))
@@ -1129,6 +1149,34 @@ private fun ScreenCard(sc: Scored, oi: OiSpurt?, pcr: StockPcr?, busy: Boolean, 
                 OutlinedButton(onClick = onPcr, enabled = !busy, modifier = Modifier.padding(top = 6.dp)) {
                     Text(if (busy) "Loading PCR…" else if (pcr == null) "Get PCR (option chain)" else "Refresh PCR")
                 }
+                Spacer(Modifier.height(8.dp))
+                Text("News this month", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                if (news == null) {
+                    Text("Not checked yet.", fontSize = 11.sp, color = GRAY)
+                } else {
+                    Text(
+                        "${news.label}: ${news.pos} positive, ${news.neg} negative, ${news.total - news.pos - news.neg} neutral headlines",
+                        fontSize = 12.sp, color = newsColor(news.label),
+                    )
+                    news.items.take(4).forEach { n ->
+                        val mark = if (n.sentiment > 0) "▲ " else if (n.sentiment < 0) "▼ " else "• "
+                        Text(
+                            mark + n.title, fontSize = 11.sp,
+                            color = if (n.sentiment > 0) GREEN else if (n.sentiment < 0) RED else GRAY,
+                            modifier = Modifier.padding(top = 2.dp).clickable {
+                                ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(n.link)))
+                            },
+                        )
+                    }
+                }
+                if (newsErr != null) Text("News unavailable: $newsErr", color = RED, fontSize = 11.sp)
+                OutlinedButton(onClick = onNews, enabled = !newsBusy, modifier = Modifier.padding(top = 6.dp)) {
+                    Text(if (newsBusy) "Checking news…" else if (news == null) "Check news (this month)" else "Refresh news")
+                }
+                Text(
+                    "The news check counts positive and negative words in headlines. It is a rough guide, not analysis.",
+                    fontSize = 10.sp, color = GRAY,
+                )
             } else {
                 Text("Tap for details", fontSize = 10.sp, color = GRAY, modifier = Modifier.padding(top = 2.dp))
             }
@@ -1137,20 +1185,36 @@ private fun ScreenCard(sc: Scored, oi: OiSpurt?, pcr: StockPcr?, busy: Boolean, 
 }
 
 @Composable
-fun ScreenerScreen(ui: ScreenerUi, onScan: () -> Unit, onCriteria: (Criteria) -> Unit, onPcr: (String) -> Unit) {
+fun ScreenerScreen(ui: ScreenerUi, onScan: () -> Unit, onCriteria: (Criteria) -> Unit, onPcr: (String) -> Unit, onNews: (String) -> Unit) {
     var edit by rememberSaveable { mutableStateOf(false) }
     var onlyPass by rememberSaveable { mutableStateOf(false) }
     var showRest by rememberSaveable { mutableStateOf(false) }
+    var riskAdj by rememberSaveable { mutableStateOf(false) }
     val c = ui.criteria
     val loaded = ui.stocks.filter { it.error == null }
     val failed = ui.stocks.filter { it.error != null }
-    val scored = loaded.map { evaluate(it, c) }
-        .sortedWith(compareByDescending<Scored> { it.score }.thenByDescending { it.stock.ret6m ?: -999.0 })
+    val perf: (Scored) -> Double = { sc ->
+        val r = sc.stock.ret6m ?: -999.0
+        if (riskAdj) {
+            val v = sc.stock.vol
+            if (v == null || v <= 0.0) -999.0 else r / v
+        } else r
+    }
+    val scored = loaded.map { evaluate(it, c, ui.pcr[it.symbol]?.pcr) }
+        .sortedWith(
+            compareByDescending<Scored> { it.fundPass }
+                .thenByDescending { if (it.fundPass) 0 else it.score }
+                .thenByDescending { perf(it) },
+        )
+    val fundCount = scored.count { it.fundPass }
     val passing = scored.count { it.passAll }
     val ranked = if (onlyPass) scored.filter { it.passAll } else scored
     val card: @Composable (Scored) -> Unit = { sc ->
         val sym = sc.stock.symbol
-        ScreenCard(sc, ui.oi[sym], ui.pcr[sym], sym in ui.pcrBusy, ui.pcrErr[sym]) { onPcr(sym) }
+        ScreenCard(
+            sc, ui.oi[sym], ui.pcr[sym], sym in ui.pcrBusy, ui.pcrErr[sym],
+            ui.news[sym], sym in ui.newsBusy, ui.newsErr[sym], { onPcr(sym) }, { onNews(sym) },
+        )
     }
     val noFund = loaded.count { it.pe == null && it.roe == null }
     val fundErr = loaded.firstOrNull { it.fundError != null }?.fundError
@@ -1163,9 +1227,9 @@ fun ScreenerScreen(ui: ScreenerUi, onScan: () -> Unit, onCriteria: (Criteria) ->
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text("Stock screener · Nifty 100", fontWeight = FontWeight.SemiBold)
+                    Text("Stock screener · F&O stocks", fontWeight = FontWeight.SemiBold)
                     Text(
-                        if (ui.running) "Scanning ${ui.done} of ${ui.total}…" else "Last scan: ${ui.lastScan}",
+                        if (ui.running) "${ui.phase}: ${ui.done} of ${ui.total}…" else "Last scan: ${ui.lastScan}",
                         fontSize = 12.sp, color = GRAY,
                     )
                 }
@@ -1203,11 +1267,20 @@ fun ScreenerScreen(ui: ScreenerUi, onScan: () -> Unit, onCriteria: (Criteria) ->
             }
         }
         if (edit) item { FilterEditor(c) { onCriteria(it) } }
+        item {
+            Column {
+                Text("Order: stocks that pass all fundamental filters come first, then by", fontSize = 11.sp, color = GRAY)
+                Row(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Choice("Performance", !riskAdj) { riskAdj = false }
+                    Choice("Return per risk", riskAdj) { riskAdj = true }
+                }
+            }
+        }
         if (scored.isNotEmpty()) {
             item {
                 Column {
                     Text(
-                        "$passing of ${scored.size} stocks pass all ${scored.first().total} filters. Ranked by number of filters passed.",
+                        "$fundCount of ${scored.size} stocks pass all fundamental filters (shown first, ranked by ${if (riskAdj) "6-month return per unit of risk" else "6-month performance"}). $passing pass every filter.",
                         fontSize = 12.sp,
                     )
                     SwitchRow("Show only stocks that pass all filters", onlyPass) { onlyPass = it }
@@ -1224,11 +1297,11 @@ fun ScreenerScreen(ui: ScreenerUi, onScan: () -> Unit, onCriteria: (Criteria) ->
         }
         if (showRest) items(ranked.drop(5), key = { it.stock.symbol }) { card(it) }
         if (ui.stocks.isEmpty() && !ui.running) {
-            item { Text("Tap Scan to screen the Nifty 100 stocks. A scan takes about 2 minutes.", fontSize = 13.sp) }
+            item { Text("Tap Scan to screen every F&O stock on the NSE OI list. A scan takes about 3 to 4 minutes.", fontSize = 13.sp) }
         }
         item {
             Text(
-                "Data: Yahoo Finance (unofficial, may be delayed or incomplete). A screener only builds a shortlist. " +
+                "Data: NSE (F&O list, OI, option chains), Yahoo Finance (prices, fundamentals) and Google News headlines (scored by simple word lists). All unofficial, may be delayed or incomplete. A screener only builds a shortlist. " +
                     "It is not a recommendation: check each company's results and news first. Not financial advice.",
                 fontSize = 11.sp, color = GRAY,
             )
@@ -1246,7 +1319,14 @@ private fun OiSpurtCard(
     onPcr: (String) -> Unit,
 ) {
     var expanded by rememberSaveable { mutableStateOf(false) }
-    val stocks = all.filter { it.symbol !in INDEX_SYMBOLS }.sortedByDescending { it.pct }
+    var sortMode by rememberSaveable { mutableIntStateOf(0) }
+    val stocks = all.filter { it.symbol !in INDEX_SYMBOLS }.let { list ->
+        when (sortMode) {
+            0 -> list.sortedByDescending { x -> x.pct }
+            1 -> list.sortedBy { x -> x.pct }
+            else -> list.sortedByDescending { x -> kotlin.math.abs(x.pct) }
+        }
+    }
     val visible = if (expanded) stocks else stocks.take(5)
     Card(
         Modifier.fillMaxWidth(),
@@ -1256,10 +1336,15 @@ private fun OiSpurtCard(
         Column(Modifier.padding(12.dp)) {
             Text("OI spurts · F&O stocks (${stocks.size})", fontWeight = FontWeight.SemiBold)
             Text(
-                "Change in futures OI, highest % first (same order as NSE)${if (asOn.isNotEmpty()) " · as on $asOn" else ""}",
+                "Change in futures OI, sorted by % change${if (asOn.isNotEmpty()) " · as on $asOn" else ""}",
                 fontSize = 10.sp, color = GRAY,
             )
             Text("Tap a stock to load its PCR from the option chain.", fontSize = 10.sp, color = GRAY)
+            Row(Modifier.padding(top = 6.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Choice("Highest %", sortMode == 0) { sortMode = 0 }
+                Choice("Lowest %", sortMode == 1) { sortMode = 1 }
+                Choice("Biggest move ±", sortMode == 2) { sortMode = 2 }
+            }
             Spacer(Modifier.height(6.dp))
             IRow(listOf("STOCK", "OI CHG %", "OI CHANGE", "LATEST OI"), true, bg = Color(0x22808080))
             visible.forEach { o ->
@@ -1310,4 +1395,19 @@ private fun withPct(main: String, pct: Double?, small: TextUnit = 9.sp) = buildA
     append(main)
     append(" ")
     withStyle(SpanStyle(fontSize = small, fontWeight = FontWeight.Normal)) { append(pctText(pct)) }
+}
+
+
+private fun riskColor(vol: Double?): Color = when (riskLabel(vol)) {
+    "Low" -> GREEN
+    "Medium" -> AMBER
+    "High" -> RED
+    else -> GRAY
+}
+
+private fun newsColor(label: String): Color = when (label) {
+    "Positive" -> GREEN
+    "Negative" -> RED
+    "Mixed" -> AMBER
+    else -> GRAY
 }

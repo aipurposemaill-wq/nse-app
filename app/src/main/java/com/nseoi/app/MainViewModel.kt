@@ -83,6 +83,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val client = NseClient()
     private val mcx = McxClient(app.applicationContext)
     private val yahoo = YahooClient()
+    private val news = NewsClient()
     private val _screener = MutableStateFlow(ScreenerUi())
     val screener: StateFlow<ScreenerUi> = _screener.asStateFlow()
     private val _mcxList = MutableStateFlow(McxList())
@@ -241,17 +242,53 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _screener.update { it.copy(criteria = c) }
     }
 
+    private suspend fun doPcr(symbol: String) {
+        try {
+            val p = client.getStockPcr(symbol)
+            _screener.update { it.copy(pcr = it.pcr + (symbol to p)) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            _screener.update { it.copy(pcrErr = it.pcrErr + (symbol to (e.message ?: e.toString()))) }
+        }
+    }
+
+    private suspend fun doNews(symbol: String) {
+        try {
+            val n = news.fetch(symbol)
+            _screener.update { it.copy(news = it.news + (symbol to n)) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            _screener.update { it.copy(newsErr = it.newsErr + (symbol to (e.message ?: e.toString()))) }
+        }
+    }
+
+    fun loadNews(symbol: String) {
+        if (symbol in _screener.value.newsBusy) return
+        viewModelScope.launch {
+            _screener.update { it.copy(newsBusy = it.newsBusy + symbol, newsErr = it.newsErr - symbol) }
+            try {
+                doNews(symbol)
+            } finally {
+                _screener.update { it.copy(newsBusy = it.newsBusy - symbol) }
+            }
+        }
+    }
+
     fun scanStocks() {
         if (_screener.value.running) return
         viewModelScope.launch {
-            val syms = SCREENER_UNIVERSE
-            _screener.update { it.copy(running = true, done = 0, total = syms.size, stocks = emptyList()) }
-            val results = java.util.Collections.synchronizedList(mutableListOf<StockData>())
-            val sem = Semaphore(4)
-            val counter = AtomicInteger(0)
+            _screener.update { it.copy(running = true, done = 0, total = 0, phase = "Loading F&O list", stocks = emptyList()) }
             try {
+                fetchOi()
+                val oi = _screener.value.oi
+                val syms = if (oi.isNotEmpty()) oi.keys.filter { it !in INDEX_SYMBOLS } else SCREENER_UNIVERSE
+                _screener.update { it.copy(total = syms.size, phase = "Prices and fundamentals") }
+                val results = java.util.Collections.synchronizedList(mutableListOf<StockData>())
+                val sem = Semaphore(4)
+                val counter = AtomicInteger(0)
                 coroutineScope {
-                    launch { fetchOi() }
                     for (sym in syms) {
                         launch {
                             sem.withPermit {
@@ -269,9 +306,25 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         }
                     }
                 }
+                // stage 2: PCR and this month's news for the best candidates
+                val crit = _screener.value.criteria
+                val candidates = results.toList().filter { it.error == null }
+                    .map { evaluate(it, crit) }
+                    .sortedWith(
+                        compareByDescending<Scored> { it.fundPass }
+                            .thenByDescending { it.score }
+                            .thenByDescending { it.stock.ret6m ?: -999.0 },
+                    )
+                    .take(12).map { it.stock.symbol }
+                _screener.update { it.copy(done = 0, total = candidates.size, phase = "PCR and news for top candidates") }
+                for ((i, sym) in candidates.withIndex()) {
+                    doPcr(sym)
+                    doNews(sym)
+                    _screener.update { it.copy(done = i + 1) }
+                }
             } finally {
                 val stamp = ZonedDateTime.now(IST).format(DateTimeFormatter.ofPattern("dd-MMM HH:mm", Locale.ENGLISH))
-                _screener.update { it.copy(running = false, lastScan = "$stamp IST") }
+                _screener.update { it.copy(running = false, phase = "", lastScan = "$stamp IST") }
             }
         }
     }
