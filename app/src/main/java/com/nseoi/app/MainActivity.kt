@@ -210,7 +210,7 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
 
     Column(Modifier.fillMaxSize()) {
         Text(
-            "📈 NSE Option Chain Analytics  v3.4", fontSize = 18.sp, fontWeight = FontWeight.Bold,
+            "📈 NSE Option Chain Analytics  v3.5", fontSize = 18.sp, fontWeight = FontWeight.Bold,
             modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 6.dp),
         )
         ScrollableTabRow(selectedTabIndex = tab, edgePadding = 8.dp) {
@@ -1021,12 +1021,22 @@ private fun FilterEditor(c: Criteria, onApply: (Criteria) -> Unit) {
     var a200 by remember(c) { mutableStateOf(c.above200) }
     var tr by remember(c) { mutableStateOf(c.trendUp) }
     var mc by remember(c) { mutableStateOf(c.macdBull) }
+    var rv by remember(c) { mutableStateOf(t(c.relVolMin)) }
+    var ed by remember(c) { mutableStateOf(c.skipEarningsDays?.toString() ?: "") }
+    var ss by remember(c) { mutableStateOf(c.sectorStrong) }
+    var inst by remember(c) { mutableStateOf(c.instIncreasing) }
+    var nores by remember(c) { mutableStateOf(c.noResistance) }
+    var rs by remember(c) { mutableIntStateOf(c.rsMode) }
+    var f382 by remember(c) { mutableStateOf(c.fib382) }
+    var f50 by remember(c) { mutableStateOf(c.fib50) }
+    var f618 by remember(c) { mutableStateOf(c.fib618) }
+    var vp by remember(c) { mutableIntStateOf(c.vpMode) }
     Card(
         Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
     ) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("Filters (an empty box switches that filter off)", fontSize = 12.sp, color = GRAY)
+            Text("Fundamental and technical filters (an empty box switches that filter off)", fontSize = 12.sp, color = GRAY)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 NumField("P/E max", pe, { pe = it }, Modifier.weight(1f))
                 NumField("ROE min %", roe, { roe = it }, Modifier.weight(1f))
@@ -1050,12 +1060,46 @@ private fun FilterEditor(c: Criteria, onApply: (Criteria) -> Unit) {
             SwitchRow("Price above 200-day average", a200) { a200 = it }
             SwitchRow("50-day above 200-day average", tr) { tr = it }
             SwitchRow("MACD above signal line", mc) { mc = it }
+
+            Spacer(Modifier.height(6.dp))
+            Text("Intraday filters", fontWeight = FontWeight.SemiBold)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                NumField("Relative volume min (x)", rv, { rv = it }, Modifier.weight(1f))
+                NumField("Skip results within (days)", ed, { ed = it }, Modifier.weight(1f))
+            }
+            SwitchRow("Strong sector only", ss) { ss = it }
+            SwitchRow("Institutional holding rising", inst) { inst = it }
+            SwitchRow("No resistance within 5% above", nores) { nores = it }
+            Text("Relative strength vs Nifty (1 month)", fontSize = 12.sp, color = GRAY)
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Choice("Off", rs == 0) { rs = 0 }
+                Choice("Stock beats Nifty", rs == 1) { rs = 1 }
+                Choice("Stock return below Nifty", rs == 2) { rs = 2 }
+            }
+            Text("Fibonacci retracement levels (price within 1.5%)", fontSize = 12.sp, color = GRAY)
+            SwitchRow("Near 38.2% level", f382) { f382 = it }
+            SwitchRow("Near 50% level", f50) { f50 = it }
+            SwitchRow("Near 61.8% level", f618) { f618 = it }
+            Text("Volume profile (last 60 days)", fontSize = 12.sp, color = GRAY)
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Choice("Off", vp == 0) { vp = 0 }
+                Choice("Above POC", vp == 1) { vp = 1 }
+                Choice("Above value area", vp == 2) { vp = 2 }
+                Choice("Near POC", vp == 3) { vp = 3 }
+            }
+            Text(
+                "Coming in the next step: delivery %, VWAP, Fair Value Gap, liquidity sweep and order flow.",
+                fontSize = 11.sp, color = GRAY,
+            )
             Button(onClick = {
                 onApply(
                     Criteria(
                         maxPe = p(pe), minRoe = p(roe), maxDe = p(de), minRevG = p(rg), minEarnG = p(eg),
                         above200 = a200, trendUp = tr, rsiMin = p(rmin), rsiMax = p(rmax),
                         macdBull = mc, nearHighPct = p(nh), pcrMin = p(pmin), pcrMax = p(pmax),
+                        relVolMin = p(rv), sectorStrong = ss, sectorPick = c.sectorPick,
+                        skipEarningsDays = p(ed)?.toInt(), instIncreasing = inst, noResistance = nores,
+                        rsMode = rs, fib382 = f382, fib50 = f50, fib618 = f618, vpMode = vp,
                     ),
                 )
             }) { Text("Apply filters") }
@@ -1064,9 +1108,27 @@ private fun FilterEditor(c: Criteria, onApply: (Criteria) -> Unit) {
 }
 
 @Composable
+private fun SectorPicker(options: List<String>, selected: String?, onPick: (String?) -> Unit) {
+    var menu by remember { mutableStateOf(false) }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text("Sector / industry:", fontSize = 13.sp)
+        Spacer(Modifier.width(8.dp))
+        Box {
+            OutlinedButton(onClick = { menu = true }) { Text((selected ?: "All") + "  ▾") }
+            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                DropdownMenuItem(text = { Text("All") }, onClick = { onPick(null); menu = false })
+                options.forEach { o ->
+                    DropdownMenuItem(text = { Text(o) }, onClick = { onPick(o); menu = false })
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun ScreenCard(
     sc: Scored, oi: OiSpurt?, pcr: StockPcr?, busy: Boolean, err: String?,
-    news: NewsSummary?, newsBusy: Boolean, newsErr: String?, onPcr: () -> Unit, onNews: () -> Unit,
+    news: NewsSummary?, newsBusy: Boolean, newsErr: String?, env: Env, onPcr: () -> Unit, onNews: () -> Unit,
 ) {
     var open by rememberSaveable(sc.stock.symbol) { mutableStateOf(false) }
     val ctx = LocalContext.current
@@ -1102,6 +1164,26 @@ private fun ScreenCard(
                 "Risk ${riskLabel(s.vol)}  ·  volatility ${f1(s.vol)}%  ·  1-year max fall ${f1(s.maxDd)}%",
                 fontSize = 11.sp, color = riskColor(s.vol), modifier = Modifier.padding(top = 2.dp),
             )
+            val bits = mutableListOf<String>()
+            if (s.relVol != null) bits.add("Rel. volume ${String.format(Locale.US, "%.1f", s.relVol)}x")
+            if (s.ret1m != null) {
+                bits.add(
+                    "1M ${String.format(Locale.US, "%+.1f%%", s.ret1m)}" +
+                        (if (env.nifty1m != null) " vs Nifty ${String.format(Locale.US, "%+.1f%%", env.nifty1m)}" else ""),
+                )
+            }
+            if (bits.isNotEmpty()) Text(bits.joinToString("  ·  "), fontSize = 11.sp, modifier = Modifier.padding(top = 2.dp))
+            val strong = s.sector != null && s.sector in env.strongSectors
+            Text(
+                "Sector: ${s.sector ?: "n/a"}${if (s.industry != null) " · ${s.industry}" else ""}${if (strong) "  (strong sector)" else ""}",
+                fontSize = 11.sp, color = if (strong) GREEN else GRAY, modifier = Modifier.padding(top = 2.dp),
+            )
+            if (s.earnDays != null && s.earnDays in 0..14) {
+                Text("Results due in ${s.earnDays} days", fontSize = 11.sp, color = AMBER, modifier = Modifier.padding(top = 2.dp))
+            }
+            if (s.resistAbove == true) {
+                Text("Resistance (swing high) within 5% above price", fontSize = 11.sp, color = AMBER, modifier = Modifier.padding(top = 2.dp))
+            }
             if (news != null) {
                 Text(
                     "News this month: ${news.label}  (▲ ${news.pos}  ▼ ${news.neg}  of ${news.total})",
@@ -1118,6 +1200,12 @@ private fun ScreenCard(
                     val col = when (ck.pass) { true -> GREEN; false -> RED; null -> GRAY }
                     Text("$mark  ${ck.label}  →  ${ck.value}", color = col, fontSize = 12.sp)
                 }
+                Text(
+                    "Levels (60 days): POC ${f1(s.poc)}  ·  value area ${f1(s.vaLow)} to ${f1(s.vaHigh)}  ·  Fibonacci: " +
+                        (if (s.fibNear == null) "n/a" else if (s.fibNear == "none") "no level near" else "near ${s.fibNear}%") +
+                        "  ·  Institutions ${f1(s.instChg)}%",
+                    fontSize = 11.sp, modifier = Modifier.padding(bottom = 4.dp),
+                )
                 val cap = if (s.mcap == null) "n/a" else String.format(Locale("en", "IN"), "%,.0f Cr", s.mcap / 1e7)
                 Text(
                     "Market cap $cap  ·  P/B ${f1(s.pb)}  ·  Dividend yield ${f1(s.divYield)}%",
@@ -1193,6 +1281,14 @@ fun ScreenerScreen(ui: ScreenerUi, onScan: () -> Unit, onCriteria: (Criteria) ->
     val c = ui.criteria
     val loaded = ui.stocks.filter { it.error == null }
     val failed = ui.stocks.filter { it.error != null }
+    val sectorAvg = loaded.filter { it.sector != null && it.ret1m != null }
+        .groupBy { it.sector!! }
+        .filter { it.value.size >= 3 }
+        .mapValues { e -> e.value.mapNotNull { it.ret1m }.average() }
+    val strongSectors = sectorAvg.entries.sortedByDescending { it.value }
+        .take(maxOf(1, sectorAvg.size / 3)).map { it.key }.toSet()
+    val env = Env(ui.nifty1m, strongSectors, sectorAvg)
+    val sectorOptions = loaded.flatMap { listOfNotNull(it.sector, it.industry) }.distinct().sorted()
     val perf: (Scored) -> Double = { sc ->
         val r = sc.stock.ret6m ?: -999.0
         if (riskAdj) {
@@ -1200,7 +1296,8 @@ fun ScreenerScreen(ui: ScreenerUi, onScan: () -> Unit, onCriteria: (Criteria) ->
             if (v == null || v <= 0.0) -999.0 else r / v
         } else r
     }
-    val scored = loaded.map { evaluate(it, c, ui.pcr[it.symbol]?.pcr) }
+    val scored = loaded.filter { st -> c.sectorPick == null || st.sector == c.sectorPick || st.industry == c.sectorPick }
+        .map { evaluate(it, c, ui.pcr[it.symbol]?.pcr, env) }
         .sortedWith(
             compareByDescending<Scored> { it.fundPass }
                 .thenByDescending { if (it.fundPass) 0 else it.score }
@@ -1213,7 +1310,7 @@ fun ScreenerScreen(ui: ScreenerUi, onScan: () -> Unit, onCriteria: (Criteria) ->
         val sym = sc.stock.symbol
         ScreenCard(
             sc, ui.oi[sym], ui.pcr[sym], sym in ui.pcrBusy, ui.pcrErr[sym],
-            ui.news[sym], sym in ui.newsBusy, ui.newsErr[sym], { onPcr(sym) }, { onNews(sym) },
+            ui.news[sym], sym in ui.newsBusy, ui.newsErr[sym], env, { onPcr(sym) }, { onNews(sym) },
         )
     }
     val noFund = loaded.count { it.pe == null && it.roe == null }
@@ -1263,9 +1360,11 @@ fun ScreenerScreen(ui: ScreenerUi, onScan: () -> Unit, onCriteria: (Criteria) ->
                 Choice("Quality + Trend", c == PRESET_QUALITY) { onCriteria(PRESET_QUALITY) }
                 Choice("Value", c == PRESET_VALUE) { onCriteria(PRESET_VALUE) }
                 Choice("Momentum", c == PRESET_MOMENTUM) { onCriteria(PRESET_MOMENTUM) }
+                Choice("Intraday", c == PRESET_INTRADAY) { onCriteria(PRESET_INTRADAY) }
                 OutlinedButton(onClick = { edit = !edit }) { Text(if (edit) "Close" else "Edit filters") }
             }
         }
+        item { SectorPicker(sectorOptions, c.sectorPick) { onCriteria(c.copy(sectorPick = it)) } }
         if (edit) item { FilterEditor(c) { onCriteria(it) } }
         item {
             Column {

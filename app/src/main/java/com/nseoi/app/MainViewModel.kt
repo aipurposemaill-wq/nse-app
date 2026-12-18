@@ -282,6 +282,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             _screener.update { it.copy(running = true, done = 0, total = 0, phase = "Loading F&O list", stocks = emptyList()) }
             try {
                 fetchOi()
+                try {
+                    yahoo.nifty()?.let { nf -> _screener.update { it.copy(nifty1m = nf.first, nifty5d = nf.second) } }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    // Nifty comparison stays unavailable
+                }
                 val oi = _screener.value.oi
                 val syms = if (oi.isNotEmpty()) oi.keys.filter { it !in INDEX_SYMBOLS } else SCREENER_UNIVERSE
                 _screener.update { it.copy(total = syms.size, phase = "Prices and fundamentals") }

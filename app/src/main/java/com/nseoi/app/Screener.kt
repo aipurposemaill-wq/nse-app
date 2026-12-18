@@ -37,6 +37,10 @@ data class StockData(
     val rsi: Double? = null, val macd: Double? = null, val macdSignal: Double? = null,
     val high52: Double? = null, val ret6m: Double? = null,
     val vol: Double? = null, val maxDd: Double? = null,
+    val sector: String? = null, val industry: String? = null,
+    val relVol: Double? = null, val ret1m: Double? = null, val ret5d: Double? = null,
+    val resistAbove: Boolean? = null, val earnDays: Int? = null, val instChg: Double? = null,
+    val fibNear: String? = null, val poc: Double? = null, val vaHigh: Double? = null, val vaLow: Double? = null,
     val pe: Double? = null, val roe: Double? = null, val de: Double? = null,
     val revG: Double? = null, val earnG: Double? = null, val divYield: Double? = null,
     val mcap: Double? = null, val pb: Double? = null,
@@ -57,6 +61,17 @@ data class Criteria(
     val nearHighPct: Double? = 15.0,
     val pcrMin: Double? = 0.8,
     val pcrMax: Double? = 1.5,
+    val relVolMin: Double? = null,
+    val sectorStrong: Boolean = false,
+    val sectorPick: String? = null,
+    val skipEarningsDays: Int? = null,
+    val instIncreasing: Boolean = false,
+    val noResistance: Boolean = false,
+    val rsMode: Int = 0,
+    val fib382: Boolean = false,
+    val fib50: Boolean = false,
+    val fib618: Boolean = false,
+    val vpMode: Int = 0,
 )
 
 val PRESET_QUALITY = Criteria()
@@ -67,6 +82,12 @@ val PRESET_VALUE = Criteria(
 val PRESET_MOMENTUM = Criteria(
     maxPe = null, minRoe = null, maxDe = null, minRevG = null, minEarnG = 0.0,
     above200 = true, trendUp = true, rsiMin = 55.0, rsiMax = 75.0, macdBull = true, nearHighPct = 10.0, pcrMin = 1.0, pcrMax = null,
+)
+val PRESET_INTRADAY = Criteria(
+    maxPe = null, minRoe = null, maxDe = null, minRevG = null, minEarnG = null,
+    above200 = false, trendUp = false, rsiMin = 45.0, rsiMax = 75.0, macdBull = true, nearHighPct = null,
+    pcrMin = null, pcrMax = null,
+    relVolMin = 1.5, sectorStrong = true, skipEarningsDays = 5, rsMode = 1,
 )
 
 /** One row of NSE's "Change in Open Interest" (OI spurts) list. */
@@ -90,6 +111,8 @@ data class ScreenerUi(
     val pcrBusy: Set<String> = emptySet(),
     val pcrErr: Map<String, String> = emptyMap(),
     val phase: String = "",
+    val nifty1m: Double? = null,
+    val nifty5d: Double? = null,
     val news: Map<String, NewsSummary> = emptyMap(),
     val newsBusy: Set<String> = emptySet(),
     val newsErr: Map<String, String> = emptyMap(),
@@ -100,6 +123,12 @@ data class ScreenerUi(
 )
 
 data class Check(val label: String, val pass: Boolean?, val value: String, val fundamental: Boolean = false)
+
+data class Env(
+    val nifty1m: Double? = null,
+    val strongSectors: Set<String> = emptySet(),
+    val sectorAvg: Map<String, Double> = emptyMap(),
+)
 
 data class Scored(val stock: StockData, val checks: List<Check>) {
     val score: Int get() = checks.count { it.pass == true }
@@ -114,7 +143,7 @@ private fun v1(x: Double?, suffix: String = ""): String =
 private fun n0(x: Double): String =
     if (x % 1.0 == 0.0) String.format(Locale.US, "%.0f", x) else String.format(Locale.US, "%.1f", x)
 
-fun evaluate(s: StockData, c: Criteria, pcr: Double? = null): Scored {
+fun evaluate(s: StockData, c: Criteria, pcr: Double? = null, env: Env = Env()): Scored {
     val out = mutableListOf<Check>()
     c.maxPe?.let { lim -> out.add(Check("P/E at most ${n0(lim)}", s.pe?.let { it > 0 && it <= lim }, v1(s.pe), true)) }
     c.minRoe?.let { lim -> out.add(Check("ROE at least ${n0(lim)}%", s.roe?.let { it >= lim }, v1(s.roe, "%"), true)) }
@@ -151,6 +180,68 @@ fun evaluate(s: StockData, c: Criteria, pcr: Double? = null): Scored {
                 if (p != null && h != null && h > 0) v1((h - p) / h * 100, "% below") else "n/a",
             ),
         )
+    }
+    c.relVolMin?.let { lim ->
+        out.add(Check("Relative volume at least ${n0(lim)}x", s.relVol?.let { it >= lim }, v1(s.relVol, "x")))
+    }
+    if (c.sectorStrong) {
+        val sec = s.sector
+        out.add(
+            Check(
+                "Strong sector (top third, 1 month)",
+                if (sec == null || env.sectorAvg.isEmpty()) null else sec in env.strongSectors,
+                if (sec == null) "n/a" else sec + (env.sectorAvg[sec]?.let { "  " + v1(it, "%") } ?: ""),
+            ),
+        )
+    }
+    c.skipEarningsDays?.let { lim ->
+        val d = s.earnDays
+        out.add(Check("No results within $lim days", if (d == null) true else d !in 0..lim, if (d == null) "no date found" else "in $d days"))
+    }
+    if (c.instIncreasing) {
+        out.add(Check("Institutional holding rising", s.instChg?.let { it > 0 }, v1(s.instChg, "%")))
+    }
+    if (c.noResistance) {
+        val r = s.resistAbove
+        out.add(Check("No resistance within 5% above", r?.let { !it }, if (r == null) "n/a" else if (r) "swing high above" else "clear"))
+    }
+    if (c.rsMode != 0) {
+        val a = s.ret1m
+        val b = env.nifty1m
+        val beat = c.rsMode == 1
+        out.add(
+            Check(
+                if (beat) "Beats Nifty (1 month)" else "Lags Nifty (1 month)",
+                if (a != null && b != null) (if (beat) a > b else a < b) else null,
+                "${v1(a, "%")} vs Nifty ${v1(b, "%")}",
+            ),
+        )
+    }
+    if (c.fib382 || c.fib50 || c.fib618) {
+        val want = listOfNotNull(if (c.fib382) "38.2" else null, if (c.fib50) "50" else null, if (c.fib618) "61.8" else null)
+        out.add(
+            Check(
+                "Near Fibonacci ${want.joinToString(" / ")}%",
+                s.fibNear?.let { it in want },
+                s.fibNear?.let { if (it == "none") "no level near" else "$it% level" } ?: "n/a",
+            ),
+        )
+    }
+    if (c.vpMode != 0) {
+        val p = s.price
+        val poc = s.poc
+        val vah = s.vaHigh
+        val ok: Boolean? = if (p == null || poc == null || vah == null) null else when (c.vpMode) {
+            1 -> p > poc
+            2 -> p > vah
+            else -> kotlin.math.abs(p - poc) / poc <= 0.015
+        }
+        val label = when (c.vpMode) {
+            1 -> "Price above volume POC"
+            2 -> "Price above value area high"
+            else -> "Price near volume POC"
+        }
+        out.add(Check(label, ok, "POC ${v1(poc)}  value area ${v1(s.vaLow)} to ${v1(vah)}"))
     }
     if (c.pcrMin != null || c.pcrMax != null) {
         val lo = c.pcrMin ?: 0.0
@@ -227,6 +318,7 @@ private class YJar : CookieJar {
 private data class Fund(
     val pe: Double?, val roe: Double?, val de: Double?, val revG: Double?, val earnG: Double?,
     val divYield: Double?, val mcap: Double?, val pb: Double?,
+    val sector: String?, val industry: String?, val earnDays: Int?, val instChg: Double?,
 )
 
 class YahooClient {
@@ -271,7 +363,7 @@ class YahooClient {
         var cr = ensureCrumb() ?: return Pair(null, "Yahoo crumb not available")
         for (attempt in 0..1) {
             val url = "https://query1.finance.yahoo.com/v10/finance/quoteSummary/$ysym" +
-                "?modules=financialData,defaultKeyStatistics,summaryDetail&crumb=" + URLEncoder.encode(cr, "UTF-8")
+                "?modules=financialData,defaultKeyStatistics,summaryDetail,assetProfile,calendarEvents,institutionOwnership&crumb=" + URLEncoder.encode(cr, "UTF-8")
             val r = io { get(url) }
             if (r.first == 401 || r.first == 403) {
                 cr = ensureCrumb(true) ?: return Pair(null, "Yahoo crumb refused (HTTP ${r.first})")
@@ -286,6 +378,31 @@ class YahooClient {
             val fd = res.optJSONObject("financialData")
             val ks = res.optJSONObject("defaultKeyStatistics")
             val sd = res.optJSONObject("summaryDetail")
+            val ap = res.optJSONObject("assetProfile")
+            val sector = ap?.optString("sector", "")?.ifBlank { null }
+            val industry = ap?.optString("industry", "")?.ifBlank { null }
+            val nowSec = System.currentTimeMillis() / 1000.0
+            val ed = res.optJSONObject("calendarEvents")?.optJSONObject("earnings")?.optJSONArray("earningsDate")
+            var earnDays: Int? = null
+            if (ed != null) {
+                for (i in 0 until ed.length()) {
+                    val t = ed.optJSONObject(i)?.optDouble("raw", Double.NaN) ?: Double.NaN
+                    if (!t.isNaN() && t >= nowSec - 86400) {
+                        val d = ((t - nowSec) / 86400.0).toInt()
+                        val cur = earnDays
+                        if (cur == null || d < cur) earnDays = d
+                    }
+                }
+            }
+            val owners = res.optJSONObject("institutionOwnership")?.optJSONArray("ownershipList")
+            val chg = ArrayList<Double>()
+            if (owners != null) {
+                for (i in 0 until owners.length()) {
+                    val v = raw(owners.optJSONObject(i), "pctChange")
+                    if (v != null) chg.add(v)
+                }
+            }
+            val instChg = if (chg.isEmpty()) null else chg.average() * 100
             return Pair(
                 Fund(
                     pe = raw(sd, "trailingPE"),
@@ -296,11 +413,22 @@ class YahooClient {
                     divYield = raw(sd, "dividendYield")?.times(100),
                     mcap = raw(sd, "marketCap"),
                     pb = raw(ks, "priceToBook"),
+                    sector = sector, industry = industry, earnDays = earnDays, instChg = instChg,
                 ),
                 null,
             )
         }
         return Pair(null, "fundamentals blocked")
+    }
+
+    suspend fun nifty(): Pair<Double, Double>? {
+        val r = io { get("https://query1.finance.yahoo.com/v8/finance/chart/%5ENSEI?range=3mo&interval=1d") }
+        if (r.first != 200) return null
+        val res = JSONObject(r.second).optJSONObject("chart")?.optJSONArray("result")?.optJSONObject(0) ?: return null
+        val closes = nums(res.optJSONObject("indicators")?.optJSONArray("quote")?.optJSONObject(0)?.optJSONArray("close"))
+        if (closes.size < 23) return null
+        val n = closes.size
+        return Pair((closes.last() / closes[n - 22] - 1) * 100, (closes.last() / closes[n - 6] - 1) * 100)
     }
 
     suspend fun load(symbol: String): StockData {
@@ -312,14 +440,18 @@ class YahooClient {
                 ?: return StockData(symbol, error = "price data empty")
             val meta = res.optJSONObject("meta")
             val q = res.optJSONObject("indicators")?.optJSONArray("quote")?.optJSONObject(0)
-            val closes = nums(q?.optJSONArray("close"))
+            val bars = barsOf(q)
+            val closes = bars.map { it.c }
             if (closes.size < 60) return StockData(symbol, error = "too little price history")
-            val highs = nums(q?.optJSONArray("high"))
+            val highs = bars.map { it.h }
+            val n = closes.size
             val price = meta?.optDouble("regularMarketPrice", Double.NaN)?.takeIf { !it.isNaN() } ?: closes.last()
             val high52 = meta?.optDouble("fiftyTwoWeekHigh", Double.NaN)?.takeIf { !it.isNaN() } ?: highs.maxOrNull()
             val m = macdOf(closes)
-            val ret6m = if (closes.size > 126) (closes.last() / closes[closes.size - 127] - 1) * 100 else null
-            val rets = (1 until closes.size).map { closes[it] / closes[it - 1] - 1 }
+            val ret6m = if (n > 126) (closes.last() / closes[n - 127] - 1) * 100 else null
+            val ret1m = if (n > 21) (closes.last() / closes[n - 22] - 1) * 100 else null
+            val ret5d = if (n > 5) (closes.last() / closes[n - 6] - 1) * 100 else null
+            val rets = (1 until n).map { closes[it] / closes[it - 1] - 1 }
             val vol = if (rets.size > 20) {
                 val mean = rets.average()
                 kotlin.math.sqrt(rets.sumOf { (it - mean) * (it - mean) } / (rets.size - 1)) * kotlin.math.sqrt(252.0) * 100
@@ -331,6 +463,19 @@ class YahooClient {
                 val d = x / peak - 1
                 if (d < worst) worst = d
             }
+            val avg20 = bars.dropLast(1).takeLast(20).map { it.v }.average()
+            val relVol = if (avg20 > 0) bars.last().v / avg20 else null
+            val recent = bars.takeLast(180)
+            var resist = false
+            for (i in 4 until recent.size - 4) {
+                val h = recent[i].h
+                if (h > price && h <= price * 1.05 && (i - 4..i + 4).all { recent[it].h <= h }) {
+                    resist = true
+                    break
+                }
+            }
+            val fibNear = fibNearest(bars.takeLast(60), price)
+            val prof = profile(bars.takeLast(60))
             val fr = fundamentals(y)
             val f = fr.first
             return StockData(
@@ -338,8 +483,11 @@ class YahooClient {
                 sma50 = smaOf(closes, 50), sma200 = smaOf(closes, 200),
                 rsi = rsiOf(closes), macd = m?.first, macdSignal = m?.second,
                 high52 = high52, ret6m = ret6m, vol = vol, maxDd = worst * 100,
+                relVol = relVol, ret1m = ret1m, ret5d = ret5d, resistAbove = resist, fibNear = fibNear,
+                poc = prof?.first, vaLow = prof?.second, vaHigh = prof?.third,
                 pe = f?.pe, roe = f?.roe, de = f?.de, revG = f?.revG, earnG = f?.earnG,
                 divYield = f?.divYield, mcap = f?.mcap, pb = f?.pb,
+                sector = f?.sector, industry = f?.industry, earnDays = f?.earnDays, instChg = f?.instChg,
                 fundError = if (f == null) fr.second else null,
             )
         } catch (e: IOException) {
@@ -349,7 +497,6 @@ class YahooClient {
         }
     }
 }
-
 
 fun riskLabel(vol: Double?): String = when {
     vol == null -> "n/a"
@@ -425,4 +572,79 @@ class NewsClient {
         }
         NewsSummary(items.take(8), items.count { it.sentiment > 0 }, items.count { it.sentiment < 0 }, items.size)
     }
+}
+
+
+private class Bar(val h: Double, val l: Double, val c: Double, val v: Double)
+
+private fun barsOf(q: JSONObject?): List<Bar> {
+    if (q == null) return emptyList()
+    val cl = q.optJSONArray("close") ?: return emptyList()
+    val hi = q.optJSONArray("high")
+    val lo = q.optJSONArray("low")
+    val vo = q.optJSONArray("volume")
+    val out = ArrayList<Bar>()
+    for (i in 0 until cl.length()) {
+        val c = cl.optDouble(i, Double.NaN)
+        val h = hi?.optDouble(i, Double.NaN) ?: Double.NaN
+        val l = lo?.optDouble(i, Double.NaN) ?: Double.NaN
+        val v = vo?.optDouble(i, Double.NaN) ?: Double.NaN
+        if (c.isNaN() || h.isNaN() || l.isNaN()) continue
+        out.add(Bar(h, l, c, if (v.isNaN()) 0.0 else v))
+    }
+    return out
+}
+
+/** Which of the 38.2 / 50 / 61.8 retracement levels of the last swing is within 1.5% of price ("none" if none). */
+private fun fibNearest(bars: List<Bar>, price: Double): String? {
+    if (bars.size < 20) return null
+    val hi = bars.maxOf { it.h }
+    val lo = bars.minOf { it.l }
+    val range = hi - lo
+    if (range <= 0.0) return null
+    val up = bars.indexOfFirst { it.h == hi } > bars.indexOfFirst { it.l == lo }
+    var best: String? = null
+    var bestDist = 0.015
+    for ((name, k) in listOf("38.2" to 0.382, "50" to 0.5, "61.8" to 0.618)) {
+        val level = if (up) hi - range * k else lo + range * k
+        val d = kotlin.math.abs(price - level) / price
+        if (d <= bestDist) {
+            bestDist = d
+            best = name
+        }
+    }
+    return best ?: "none"
+}
+
+/** Volume profile of the bars: (point of control, value area low, value area high). */
+private fun profile(bars: List<Bar>): Triple<Double, Double, Double>? {
+    if (bars.size < 20) return null
+    val lo = bars.minOf { it.l }
+    val hi = bars.maxOf { it.h }
+    if (hi <= lo) return null
+    val n = 40
+    val step = (hi - lo) / n
+    val vol = DoubleArray(n)
+    for (b in bars) {
+        val tp = (b.h + b.l + b.c) / 3
+        vol[((tp - lo) / step).toInt().coerceIn(0, n - 1)] += b.v
+    }
+    val total = vol.sum()
+    if (total <= 0.0) return null
+    val p = vol.indices.maxByOrNull { vol[it] } ?: return null
+    var l = p
+    var h = p
+    var acc = vol[p]
+    while (acc < 0.7 * total && (l > 0 || h < n - 1)) {
+        val down = if (l > 0) vol[l - 1] else -1.0
+        val up = if (h < n - 1) vol[h + 1] else -1.0
+        if (up >= down) {
+            h++
+            acc += vol[h]
+        } else {
+            l--
+            acc += vol[l]
+        }
+    }
+    return Triple(lo + step * (p + 0.5), lo + step * l, lo + step * (h + 1))
 }
