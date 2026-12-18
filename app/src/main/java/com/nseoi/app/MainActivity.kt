@@ -210,7 +210,7 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
 
     Column(Modifier.fillMaxSize()) {
         Text(
-            "📈 NSE Option Chain Analytics  v3.5", fontSize = 18.sp, fontWeight = FontWeight.Bold,
+            "📈 NSE Option Chain Analytics  v3.6", fontSize = 18.sp, fontWeight = FontWeight.Bold,
             modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 6.dp),
         )
         ScrollableTabRow(selectedTabIndex = tab, edgePadding = 8.dp) {
@@ -1031,6 +1031,12 @@ private fun FilterEditor(c: Criteria, onApply: (Criteria) -> Unit) {
     var f50 by remember(c) { mutableStateOf(c.fib50) }
     var f618 by remember(c) { mutableStateOf(c.fib618) }
     var vp by remember(c) { mutableIntStateOf(c.vpMode) }
+    var dr by remember(c) { mutableStateOf(c.deliveryRising) }
+    var ip by remember(c) { mutableStateOf(c.instParticipation) }
+    var vw by remember(c) { mutableIntStateOf(c.vwapMode) }
+    var fv by remember(c) { mutableIntStateOf(c.fvgMode) }
+    var sw by remember(c) { mutableIntStateOf(c.sweepMode) }
+    var fl by remember(c) { mutableIntStateOf(c.flowMode) }
     Card(
         Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -1087,10 +1093,33 @@ private fun FilterEditor(c: Criteria, onApply: (Criteria) -> Unit) {
                 Choice("Above value area", vp == 2) { vp = 2 }
                 Choice("Near POC", vp == 3) { vp = 3 }
             }
-            Text(
-                "Coming in the next step: delivery %, VWAP, Fair Value Gap, liquidity sweep and order flow.",
-                fontSize = 11.sp, color = GRAY,
-            )
+            SwitchRow("Delivery % rising (NSE delivery files)", dr) { dr = it }
+            SwitchRow("Institutional participation (volume + delivery)", ip) { ip = it }
+            Text("VWAP (today, 5-minute candles)", fontSize = 12.sp, color = GRAY)
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Choice("Off", vw == 0) { vw = 0 }
+                Choice("Price above", vw == 1) { vw = 1 }
+                Choice("Price below", vw == 2) { vw = 2 }
+                Choice("Near VWAP", vw == 3) { vw = 3 }
+            }
+            Text("Fair Value Gap (open gap, last 30 candles)", fontSize = 12.sp, color = GRAY)
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Choice("Off", fv == 0) { fv = 0 }
+                Choice("Bullish", fv == 1) { fv = 1 }
+                Choice("Bearish", fv == 2) { fv = 2 }
+            }
+            Text("Liquidity sweep (last 12 candles)", fontSize = 12.sp, color = GRAY)
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Choice("Off", sw == 0) { sw = 0 }
+                Choice("Lows swept (bullish)", sw == 1) { sw = 1 }
+                Choice("Highs swept (bearish)", sw == 2) { sw = 2 }
+            }
+            Text("Order flow (estimated from candles, not real order-book data)", fontSize = 12.sp, color = GRAY)
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Choice("Off", fl == 0) { fl = 0 }
+                Choice("Buying pressure", fl == 1) { fl = 1 }
+                Choice("Selling pressure", fl == 2) { fl = 2 }
+            }
             Button(onClick = {
                 onApply(
                     Criteria(
@@ -1100,6 +1129,7 @@ private fun FilterEditor(c: Criteria, onApply: (Criteria) -> Unit) {
                         relVolMin = p(rv), sectorStrong = ss, sectorPick = c.sectorPick,
                         skipEarningsDays = p(ed)?.toInt(), instIncreasing = inst, noResistance = nores,
                         rsMode = rs, fib382 = f382, fib50 = f50, fib618 = f618, vpMode = vp,
+                        deliveryRising = dr, instParticipation = ip, vwapMode = vw, fvgMode = fv, sweepMode = sw, flowMode = fl,
                     ),
                 )
             }) { Text("Apply filters") }
@@ -1173,6 +1203,19 @@ private fun ScreenCard(
                 )
             }
             if (bits.isNotEmpty()) Text(bits.joinToString("  ·  "), fontSize = 11.sp, modifier = Modifier.padding(top = 2.dp))
+            val dl = env.delivery[s.symbol]
+            val adv = mutableListOf<String>()
+            if (s.vwap != null && s.price != null) {
+                adv.add("VWAP ${f1(s.vwap)} (price ${if (s.price > s.vwap) "above" else "below"})")
+            }
+            if (s.fvg != null && s.fvg != "none") adv.add("FVG ${s.fvg}")
+            if (s.sweep != null && s.sweep != "none") adv.add("Sweep ${s.sweep}")
+            if (s.flow != null) adv.add("Flow ${String.format(Locale.US, "%+.0f%%", s.flow)} (est.)")
+            if (dl != null) adv.add("Delivery ${f1(dl.latest)}% ${if (dl.increasing) "▲" else "▼"}")
+            if (adv.isNotEmpty()) Text(adv.joinToString("  ·  "), fontSize = 11.sp, modifier = Modifier.padding(top = 2.dp))
+            if (s.relVol != null && s.relVol >= 1.5 && dl != null && dl.increasing) {
+                Text("Institutional participation likely (volume and delivery rising)", fontSize = 11.sp, color = GREEN, modifier = Modifier.padding(top = 2.dp))
+            }
             val strong = s.sector != null && s.sector in env.strongSectors
             Text(
                 "Sector: ${s.sector ?: "n/a"}${if (s.industry != null) " · ${s.industry}" else ""}${if (strong) "  (strong sector)" else ""}",
@@ -1287,7 +1330,7 @@ fun ScreenerScreen(ui: ScreenerUi, onScan: () -> Unit, onCriteria: (Criteria) ->
         .mapValues { e -> e.value.mapNotNull { it.ret1m }.average() }
     val strongSectors = sectorAvg.entries.sortedByDescending { it.value }
         .take(maxOf(1, sectorAvg.size / 3)).map { it.key }.toSet()
-    val env = Env(ui.nifty1m, strongSectors, sectorAvg)
+    val env = Env(ui.nifty1m, strongSectors, sectorAvg, ui.delivery)
     val sectorOptions = loaded.flatMap { listOfNotNull(it.sector, it.industry) }.distinct().sorted()
     val perf: (Scored) -> Double = { sc ->
         val r = sc.stock.ret6m ?: -999.0
@@ -1338,6 +1381,9 @@ fun ScreenerScreen(ui: ScreenerUi, onScan: () -> Unit, onCriteria: (Criteria) ->
             item { Text("OI list unavailable: ${ui.oiNote}", fontSize = 11.sp, color = RED) }
         } else if (ui.oi.isNotEmpty()) {
             item { OiSpurtCard(ui.oi.values.toList(), ui.oiAsOn, ui.pcr, ui.pcrBusy, ui.pcrErr, onPcr) }
+        }
+        if (ui.delivNote != null && !ui.running) {
+            item { Text("Delivery % unavailable: ${ui.delivNote}", fontSize = 11.sp, color = RED) }
         }
         if (failed.isNotEmpty() && !ui.running) {
             item {

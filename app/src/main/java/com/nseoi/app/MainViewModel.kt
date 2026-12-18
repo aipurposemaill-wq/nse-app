@@ -289,6 +289,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 } catch (e: Exception) {
                     // Nifty comparison stays unavailable
                 }
+                try {
+                    val dv = client.getDelivery()
+                    _screener.update { it.copy(delivery = dv, delivNote = null) }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    _screener.update { it.copy(delivery = emptyMap(), delivNote = e.message ?: e.toString()) }
+                }
                 val oi = _screener.value.oi
                 val syms = if (oi.isNotEmpty()) oi.keys.filter { it !in INDEX_SYMBOLS } else SCREENER_UNIVERSE
                 _screener.update { it.copy(total = syms.size, phase = "Prices and fundamentals") }

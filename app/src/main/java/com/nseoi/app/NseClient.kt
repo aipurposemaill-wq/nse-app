@@ -192,6 +192,61 @@ class NseClient {
         return StockPcr(snap.expiry, st.pcr, st.callOi, st.putOi, st.callChg, st.putChg)
     }
 
+    /** Downloads a text/CSV file from NSE (with the usual cookies). Returns null if it is not available. */
+    suspend fun downloadText(url: String): String? = mutex.withLock {
+        if (warmedAt == 0L || System.currentTimeMillis() - warmedAt > 300_000L) safeWarmUp()
+        throttle()
+        try {
+            withContext(Dispatchers.IO) {
+                http.newCall(pageRequest(url)).execute().use { r -> if (r.code == 200) r.body?.string() else null }
+            }
+        } catch (e: IOException) {
+            null
+        }
+    }
+
+    /** Delivery % per stock from the last few daily bhavcopy files, with the recent trend. */
+    suspend fun getDelivery(): Map<String, DeliveryInfo> {
+        val fmt = java.time.format.DateTimeFormatter.ofPattern("ddMMyyyy")
+        val per = HashMap<String, MutableList<Double>>()
+        var got = 0
+        var tries = 0
+        var day = ZonedDateTime.now(IST).toLocalDate()
+        while (got < 6 && tries < 14) {
+            if (day.dayOfWeek != java.time.DayOfWeek.SATURDAY && day.dayOfWeek != java.time.DayOfWeek.SUNDAY) {
+                val csv = downloadText("https://nsearchives.nseindia.com/products/content/sec_bhavdata_full_${day.format(fmt)}.csv")
+                if (csv != null) {
+                    val lines = csv.lineSequence().toList()
+                    val head = lines.firstOrNull()?.split(",")?.map { it.trim().uppercase(Locale.ROOT) } ?: emptyList()
+                    val iSym = head.indexOf("SYMBOL")
+                    val iSer = head.indexOf("SERIES")
+                    val iDel = head.indexOf("DELIV_PER")
+                    if (iSym >= 0 && iSer >= 0 && iDel >= 0) {
+                        for (k in 1 until lines.size) {
+                            val cols = lines[k].split(",")
+                            if (cols.size <= iDel || cols[iSer].trim() != "EQ") continue
+                            val v = cols[iDel].trim().toDoubleOrNull() ?: continue
+                            per.getOrPut(cols[iSym].trim()) { mutableListOf() }.add(v)
+                        }
+                        got++
+                    }
+                }
+            }
+            day = day.minusDays(1)
+            tries++
+        }
+        if (got < 2) throw NseException("NSE delivery files not available ($got of 6 found)")
+        val out = HashMap<String, DeliveryInfo>()
+        for ((sym, newestFirst) in per) {
+            val v = newestFirst.reversed()
+            if (v.size < 3) continue
+            val recent = v.takeLast(2).average()
+            val earlier = v.dropLast(2).takeLast(3).average()
+            out[sym] = DeliveryInfo(v.last(), recent - earlier, v.size, recent > earlier)
+        }
+        return out
+    }
+
     private var indexCache: Pair<Long, List<IndexRow>>? = null
 
     /** All NSE indices (name, last, change, %change, P/E, P/B, dividend yield, advances/declines). */

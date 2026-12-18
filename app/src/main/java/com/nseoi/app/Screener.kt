@@ -41,6 +41,7 @@ data class StockData(
     val relVol: Double? = null, val ret1m: Double? = null, val ret5d: Double? = null,
     val resistAbove: Boolean? = null, val earnDays: Int? = null, val instChg: Double? = null,
     val fibNear: String? = null, val poc: Double? = null, val vaHigh: Double? = null, val vaLow: Double? = null,
+    val vwap: Double? = null, val fvg: String? = null, val sweep: String? = null, val flow: Double? = null,
     val pe: Double? = null, val roe: Double? = null, val de: Double? = null,
     val revG: Double? = null, val earnG: Double? = null, val divYield: Double? = null,
     val mcap: Double? = null, val pb: Double? = null,
@@ -72,6 +73,12 @@ data class Criteria(
     val fib50: Boolean = false,
     val fib618: Boolean = false,
     val vpMode: Int = 0,
+    val deliveryRising: Boolean = false,
+    val instParticipation: Boolean = false,
+    val vwapMode: Int = 0,
+    val fvgMode: Int = 0,
+    val sweepMode: Int = 0,
+    val flowMode: Int = 0,
 )
 
 val PRESET_QUALITY = Criteria()
@@ -87,7 +94,7 @@ val PRESET_INTRADAY = Criteria(
     maxPe = null, minRoe = null, maxDe = null, minRevG = null, minEarnG = null,
     above200 = false, trendUp = false, rsiMin = 45.0, rsiMax = 75.0, macdBull = true, nearHighPct = null,
     pcrMin = null, pcrMax = null,
-    relVolMin = 1.5, sectorStrong = true, skipEarningsDays = 5, rsMode = 1,
+    relVolMin = 1.5, sectorStrong = true, skipEarningsDays = 5, rsMode = 1, vwapMode = 1,
 )
 
 /** One row of NSE's "Change in Open Interest" (OI spurts) list. */
@@ -113,6 +120,8 @@ data class ScreenerUi(
     val phase: String = "",
     val nifty1m: Double? = null,
     val nifty5d: Double? = null,
+    val delivery: Map<String, DeliveryInfo> = emptyMap(),
+    val delivNote: String? = null,
     val news: Map<String, NewsSummary> = emptyMap(),
     val newsBusy: Set<String> = emptySet(),
     val newsErr: Map<String, String> = emptyMap(),
@@ -128,6 +137,7 @@ data class Env(
     val nifty1m: Double? = null,
     val strongSectors: Set<String> = emptySet(),
     val sectorAvg: Map<String, Double> = emptyMap(),
+    val delivery: Map<String, DeliveryInfo> = emptyMap(),
 )
 
 data class Scored(val stock: StockData, val checks: List<Check>) {
@@ -242,6 +252,59 @@ fun evaluate(s: StockData, c: Criteria, pcr: Double? = null, env: Env = Env()): 
             else -> "Price near volume POC"
         }
         out.add(Check(label, ok, "POC ${v1(poc)}  value area ${v1(s.vaLow)} to ${v1(vah)}"))
+    }
+    val dl = env.delivery[s.symbol]
+    if (c.deliveryRising) {
+        out.add(
+            Check(
+                "Delivery % rising",
+                dl?.increasing,
+                if (dl == null) "n/a" else "${v1(dl.latest)}% (${if (dl.change >= 0) "+" else ""}${v1(dl.change)} vs earlier days)",
+            ),
+        )
+    }
+    if (c.instParticipation) {
+        val rv = s.relVol
+        out.add(
+            Check(
+                "Institutional participation (volume and delivery)",
+                if (rv != null && dl != null) rv >= 1.5 && dl.increasing else null,
+                "rel. volume ${v1(rv, "x")}, delivery " + (if (dl == null) "n/a" else if (dl.increasing) "rising" else "not rising"),
+            ),
+        )
+    }
+    if (c.vwapMode != 0) {
+        val p = s.price
+        val w = s.vwap
+        val ok: Boolean? = if (p == null || w == null) null else when (c.vwapMode) {
+            1 -> p > w
+            2 -> p < w
+            else -> kotlin.math.abs(p - w) / w <= 0.003
+        }
+        val label = when (c.vwapMode) {
+            1 -> "Price above VWAP"
+            2 -> "Price below VWAP"
+            else -> "Price near VWAP (within 0.3%)"
+        }
+        out.add(Check(label, ok, "price ${v1(p)} vs VWAP ${v1(w)}"))
+    }
+    if (c.fvgMode != 0) {
+        val want = if (c.fvgMode == 1) "bull" else "bear"
+        out.add(Check("Open $want Fair Value Gap (5-minute)", s.fvg?.let { it == want }, s.fvg ?: "n/a"))
+    }
+    if (c.sweepMode != 0) {
+        val want = if (c.sweepMode == 1) "bull" else "bear"
+        out.add(Check("Liquidity sweep: $want (5-minute)", s.sweep?.let { it == want }, s.sweep ?: "n/a"))
+    }
+    if (c.flowMode != 0) {
+        val f = s.flow
+        out.add(
+            Check(
+                if (c.flowMode == 1) "Order flow (estimated): buying pressure" else "Order flow (estimated): selling pressure",
+                f?.let { if (c.flowMode == 1) it > 10 else it < -10 },
+                if (f == null) "n/a" else String.format(Locale.US, "%+.0f%%", f),
+            ),
+        )
     }
     if (c.pcrMin != null || c.pcrMax != null) {
         val lo = c.pcrMin ?: 0.0
@@ -421,6 +484,14 @@ class YahooClient {
         return Pair(null, "fundamentals blocked")
     }
 
+    private suspend fun intraday(y: String): Intra? {
+        val r = io { get("https://query1.finance.yahoo.com/v8/finance/chart/$y?range=1d&interval=5m") }
+        if (r.first != 200) return null
+        val res = JSONObject(r.second).optJSONObject("chart")?.optJSONArray("result")?.optJSONObject(0) ?: return null
+        val bars = barsOf(res.optJSONObject("indicators")?.optJSONArray("quote")?.optJSONObject(0))
+        return analyzeIntraday(bars)
+    }
+
     suspend fun nifty(): Pair<Double, Double>? {
         val r = io { get("https://query1.finance.yahoo.com/v8/finance/chart/%5ENSEI?range=3mo&interval=1d") }
         if (r.first != 200) return null
@@ -476,6 +547,13 @@ class YahooClient {
             }
             val fibNear = fibNearest(bars.takeLast(60), price)
             val prof = profile(bars.takeLast(60))
+            val intra = try {
+                intraday(y)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                null
+            }
             val fr = fundamentals(y)
             val f = fr.first
             return StockData(
@@ -485,6 +563,7 @@ class YahooClient {
                 high52 = high52, ret6m = ret6m, vol = vol, maxDd = worst * 100,
                 relVol = relVol, ret1m = ret1m, ret5d = ret5d, resistAbove = resist, fibNear = fibNear,
                 poc = prof?.first, vaLow = prof?.second, vaHigh = prof?.third,
+                vwap = intra?.vwap, fvg = intra?.fvg, sweep = intra?.sweep, flow = intra?.flow,
                 pe = f?.pe, roe = f?.roe, de = f?.de, revG = f?.revG, earnG = f?.earnG,
                 divYield = f?.divYield, mcap = f?.mcap, pb = f?.pb,
                 sector = f?.sector, industry = f?.industry, earnDays = f?.earnDays, instChg = f?.instChg,
@@ -647,4 +726,68 @@ private fun profile(bars: List<Bar>): Triple<Double, Double, Double>? {
         }
     }
     return Triple(lo + step * (p + 0.5), lo + step * l, lo + step * (h + 1))
+}
+
+
+/** NSE delivery % history (from the daily bhavcopy files). */
+data class DeliveryInfo(val latest: Double, val change: Double, val days: Int, val increasing: Boolean)
+
+private class Intra(val vwap: Double?, val fvg: String, val sweep: String, val flow: Double?)
+
+/** VWAP, latest open Fair Value Gap, recent liquidity sweep and an estimated buying/selling pressure from 5-minute candles. */
+private fun analyzeIntraday(bars: List<Bar>): Intra? {
+    if (bars.size < 12) return null
+    var pv = 0.0
+    var vv = 0.0
+    for (b in bars) {
+        pv += (b.h + b.l + b.c) / 3 * b.v
+        vv += b.v
+    }
+    val vwap = if (vv > 0) pv / vv else null
+
+    var fvg = "none"
+    val start = maxOf(2, bars.size - 30)
+    for (i in bars.size - 1 downTo start) {
+        val a = bars[i - 2]
+        val c = bars[i]
+        if (c.l > a.h) {
+            val filled = (i + 1 until bars.size).any { bars[it].l <= a.h }
+            if (!filled) {
+                fvg = "bull"
+                break
+            }
+        } else if (c.h < a.l) {
+            val filled = (i + 1 until bars.size).any { bars[it].h >= a.l }
+            if (!filled) {
+                fvg = "bear"
+                break
+            }
+        }
+    }
+
+    var sweep = "none"
+    for (i in bars.size - 1 downTo maxOf(20, bars.size - 12)) {
+        val prior = bars.subList(i - 20, i)
+        val lowP = prior.minOf { it.l }
+        val highP = prior.maxOf { it.h }
+        val b = bars[i]
+        if (b.l < lowP && b.c > lowP) {
+            sweep = "bull"
+            break
+        }
+        if (b.h > highP && b.c < highP) {
+            sweep = "bear"
+            break
+        }
+    }
+
+    var delta = 0.0
+    var tot = 0.0
+    for (b in bars) {
+        val rng = b.h - b.l
+        val k = if (rng > 0) 2 * (b.c - b.l) / rng - 1 else 0.0
+        delta += k * b.v
+        tot += b.v
+    }
+    return Intra(vwap, fvg, sweep, if (tot > 0) delta / tot * 100 else null)
 }
