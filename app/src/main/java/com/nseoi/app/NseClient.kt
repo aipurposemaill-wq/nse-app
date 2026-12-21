@@ -217,7 +217,7 @@ class NseClient {
                 val csv = downloadText("https://nsearchives.nseindia.com/products/content/sec_bhavdata_full_${day.format(fmt)}.csv")
                 if (csv != null) {
                     val lines = csv.lineSequence().toList()
-                    val head = lines.firstOrNull()?.split(",")?.map { it.trim().uppercase(Locale.ROOT) } ?: emptyList()
+                    val head = lines.firstOrNull()?.split(",")?.map { it.trim().uppercase() } ?: emptyList()
                     val iSym = head.indexOf("SYMBOL")
                     val iSer = head.indexOf("SERIES")
                     val iDel = head.indexOf("DELIV_PER")
