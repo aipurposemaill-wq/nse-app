@@ -64,6 +64,13 @@ data class SectorsUi(
     val lastRefresh: String = "—",
     val indicesError: String? = null,
     val contractsError: String? = null,
+    val all: List<IndexRow> = emptyList(),
+    val idxPick: String? = null,
+    val idxStocks: List<ConstStock> = emptyList(),
+    val idxBusy: Boolean = false,
+    val idxDone: Int = 0,
+    val idxTotal: Int = 0,
+    val idxError: String? = null,
 )
 
 fun isMcxOpen(now: ZonedDateTime = ZonedDateTime.now(IST)): Boolean {
@@ -110,14 +117,60 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private fun startSectorsLoop() {
         sectorsLoop = viewModelScope.launch {
             while (isActive) {
-                loadSectors(indices = true, contracts = true)
-                delay(5 * 60_000L)
+                loadSectors(indices = true, contracts = false)
+                val now = ZonedDateTime.now(IST)
+                val t = now.toLocalTime()
+                val live = now.dayOfWeek != DayOfWeek.SATURDAY && now.dayOfWeek != DayOfWeek.SUNDAY &&
+                    !t.isBefore(LocalTime.of(9, 0)) && !t.isAfter(LocalTime.of(15, 35))
+                delay(if (live) 60_000L else 5 * 60_000L)
+            }
+        }
+    }
+
+    private var idxJob: Job? = null
+
+    fun pickIndex(name: String) {
+        val file = INDEX_FILES.firstOrNull { it.first == name }?.second ?: return
+        idxJob?.cancel()
+        _sectors.update { it.copy(idxPick = name, idxStocks = emptyList(), idxBusy = true, idxDone = 0, idxTotal = 0, idxError = null) }
+        idxJob = viewModelScope.launch {
+            try {
+                val syms = client.getIndexConstituents(file)
+                _sectors.update { it.copy(idxTotal = syms.size) }
+                val out = java.util.Collections.synchronizedList(mutableListOf<ConstStock>())
+                val sem = Semaphore(4)
+                val cnt = AtomicInteger(0)
+                coroutineScope {
+                    for (sym in syms) {
+                        launch {
+                            sem.withPermit {
+                                val d = try {
+                                    yahoo.dayChange(sym)
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    ConstStock(sym, null, null, null, e.message)
+                                }
+                                out.add(d)
+                                val n = cnt.incrementAndGet()
+                                _sectors.update { it.copy(idxStocks = out.toList(), idxDone = n) }
+                            }
+                        }
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _sectors.update { it.copy(idxError = e.message ?: e.toString()) }
+            } finally {
+                _sectors.update { it.copy(idxBusy = false) }
             }
         }
     }
 
     fun refreshSectorsNow() {
-        viewModelScope.launch { loadSectors(indices = true, contracts = true) }
+        viewModelScope.launch { loadSectors(indices = true, contracts = false) }
+        _sectors.value.idxPick?.let { pickIndex(it) }
     }
 
     fun setContractsCategory(c: Int) {
@@ -146,6 +199,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                             it.copy(
                                 sectoral = sectoral,
                                 derivatives = deriv,
+                                all = all,
                                 indicesError = if (all.isEmpty()) "NSE returned no indices" else null,
                             )
                         }

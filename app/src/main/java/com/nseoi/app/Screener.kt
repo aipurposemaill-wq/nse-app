@@ -492,6 +492,27 @@ class YahooClient {
         return analyzeIntraday(bars)
     }
 
+    /** Today's price and change for one stock (one light request). */
+    suspend fun dayChange(symbol: String): ConstStock {
+        val y = symbol.replace("&", "%26") + ".NS"
+        try {
+            val r = io { get("https://query1.finance.yahoo.com/v8/finance/chart/$y?range=1d&interval=1d") }
+            if (r.first != 200) return ConstStock(symbol, null, null, null, "HTTP ${r.first}")
+            val res = JSONObject(r.second).optJSONObject("chart")?.optJSONArray("result")?.optJSONObject(0)
+                ?: return ConstStock(symbol, null, null, null, "empty reply")
+            val meta = res.optJSONObject("meta")
+            val price = meta?.optDouble("regularMarketPrice", Double.NaN) ?: Double.NaN
+            var prev = meta?.optDouble("chartPreviousClose", Double.NaN) ?: Double.NaN
+            if (prev.isNaN()) prev = meta?.optDouble("previousClose", Double.NaN) ?: Double.NaN
+            if (price.isNaN() || prev.isNaN() || prev == 0.0) return ConstStock(symbol, null, null, null, "no price")
+            return ConstStock(symbol, price, price - prev, (price / prev - 1) * 100)
+        } catch (e: IOException) {
+            return ConstStock(symbol, null, null, null, "network")
+        } catch (e: org.json.JSONException) {
+            return ConstStock(symbol, null, null, null, "unreadable reply")
+        }
+    }
+
     suspend fun nifty(): Pair<Double, Double>? {
         val r = io { get("https://query1.finance.yahoo.com/v8/finance/chart/%5ENSEI?range=3mo&interval=1d") }
         if (r.first != 200) return null
@@ -791,3 +812,38 @@ private fun analyzeIntraday(bars: List<Bar>): Intra? {
     }
     return Intra(vwap, fvg, sweep, if (tot > 0) delta / tot * 100 else null)
 }
+
+
+data class ConstStock(val symbol: String, val price: Double?, val chg: Double?, val pct: Double?, val error: String? = null)
+
+/** Index name to the NSE constituent-list file name. */
+val INDEX_FILES = listOf(
+    "NIFTY 50" to "ind_nifty50list.csv",
+    "NIFTY NEXT 50" to "ind_niftynext50list.csv",
+    "NIFTY 100" to "ind_nifty100list.csv",
+    "NIFTY 200" to "ind_nifty200list.csv",
+    "NIFTY 500" to "ind_nifty500list.csv",
+    "NIFTY MIDCAP 50" to "ind_niftymidcap50list.csv",
+    "NIFTY MIDCAP 100" to "ind_niftymidcap100list.csv",
+    "NIFTY MIDCAP 150" to "ind_niftymidcap150list.csv",
+    "NIFTY SMALLCAP 50" to "ind_niftysmallcap50list.csv",
+    "NIFTY SMALLCAP 100" to "ind_niftysmallcap100list.csv",
+    "NIFTY SMALLCAP 250" to "ind_niftysmallcap250list.csv",
+    "NIFTY LARGEMIDCAP 250" to "ind_niftylargemidcap250list.csv",
+    "NIFTY BANK" to "ind_niftybanklist.csv",
+    "NIFTY PRIVATE BANK" to "ind_nifty_privatebanklist.csv",
+    "NIFTY PSU BANK" to "ind_niftypsubanklist.csv",
+    "NIFTY FINANCIAL SERVICES" to "ind_niftyfinancelist.csv",
+    "NIFTY IT" to "ind_niftyitlist.csv",
+    "NIFTY AUTO" to "ind_niftyautolist.csv",
+    "NIFTY PHARMA" to "ind_niftypharmalist.csv",
+    "NIFTY HEALTHCARE" to "ind_niftyhealthcarelist.csv",
+    "NIFTY FMCG" to "ind_niftyfmcglist.csv",
+    "NIFTY METAL" to "ind_niftymetallist.csv",
+    "NIFTY REALTY" to "ind_niftyrealtylist.csv",
+    "NIFTY ENERGY" to "ind_niftyenergylist.csv",
+    "NIFTY OIL & GAS" to "ind_niftyoilgaslist.csv",
+    "NIFTY INFRASTRUCTURE" to "ind_niftyinfralist.csv",
+    "NIFTY MEDIA" to "ind_niftymedialist.csv",
+    "NIFTY CONSUMER DURABLES" to "ind_niftyconsumerdurableslist.csv",
+)

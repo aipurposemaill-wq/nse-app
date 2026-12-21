@@ -73,7 +73,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import java.time.DayOfWeek
 import java.time.LocalDate
+import java.time.LocalTime
+import java.time.ZonedDateTime
 import java.util.Locale
 
 private val GREEN = Color(0xFF16A34A)
@@ -210,7 +213,7 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
 
     Column(Modifier.fillMaxSize()) {
         Text(
-            "📈 NSE Option Chain Analytics  v3.6", fontSize = 18.sp, fontWeight = FontWeight.Bold,
+            "📈 NSE Option Chain Analytics  v3.7", fontSize = 18.sp, fontWeight = FontWeight.Bold,
             modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 6.dp),
         )
         ScrollableTabRow(selectedTabIndex = tab, edgePadding = 8.dp) {
@@ -221,7 +224,7 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
         when (tab) {
             0 -> DashboardScreen(st, vm::refreshNow, vm::setInstruments, market, { market = it }, mcxList, vm::loadMcxList)
             1 -> IntradayScreen(st)
-            2 -> SectorsScreen(sec, vm::refreshSectorsNow, vm::setContractsCategory, vm::setContractsView)
+            2 -> SectorsScreen(sec, scr.oi, vm::refreshSectorsNow, vm::pickIndex)
             3 -> ScreenerScreen(scr, vm::scanStocks, vm::setCriteria, vm::loadPcr, vm::loadNews)
             else -> SettingsScreen(st.settings, vm::applySettings)
         }
@@ -655,7 +658,7 @@ private fun ContractsBox(s: SectorsUi, onCategory: (Int) -> Unit, onView: (Int) 
 }
 
 @Composable
-fun SectorsScreen(s: SectorsUi, onRefresh: () -> Unit, onCategory: (Int) -> Unit, onView: (Int) -> Unit) {
+fun SectorsScreen(s: SectorsUi, oi: Map<String, OiSpurt>, onRefresh: () -> Unit, onPick: (String) -> Unit) {
     LazyColumn(
         Modifier.fillMaxSize(),
         contentPadding = PaddingValues(12.dp),
@@ -663,15 +666,23 @@ fun SectorsScreen(s: SectorsUi, onRefresh: () -> Unit, onCategory: (Int) -> Unit
     ) {
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Auto-refresh every 5 min\nLast refresh: ${s.lastRefresh}", fontSize = 12.sp, modifier = Modifier.weight(1f))
+                Column(Modifier.weight(1f)) {
+                    Text(sessionLabel(), fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                    Text("Last refresh: ${s.lastRefresh}", fontSize = 11.sp, color = GRAY)
+                }
                 Button(onClick = onRefresh, enabled = !s.loading) { Text(if (s.loading) "Loading…" else "Refresh") }
             }
         }
         if (s.loading) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
         item { SectoralChartCard(s.sectoral, s.indicesError) }
-        item { IndexBox("Indices Eligible in Derivatives", s.derivatives, s.indicesError) }
-        item { ContractsBox(s, onCategory, onView) }
-        item { Text("Data from NSE India. May be delayed. Not financial advice.", fontSize = 11.sp, color = GRAY) }
+        item { AllIndicesCard(s.all, s.indicesError) }
+        item { IndexLeadersCard(s, oi, onPick) }
+        item {
+            Text(
+                "Data: NSE India (index feed, index stock lists, F&O OI list) and Yahoo Finance (stock prices). May be delayed. Not financial advice.",
+                fontSize = 11.sp, color = GRAY,
+            )
+        }
     }
 }
 
@@ -1555,4 +1566,152 @@ private fun newsColor(label: String): Color = when (label) {
     "Negative" -> RED
     "Mixed" -> AMBER
     else -> GRAY
+}
+
+
+// --------------------------------------------------- all indices + leaders
+private fun sessionLabel(): String {
+    val now = ZonedDateTime.now(IST)
+    if (now.dayOfWeek == DayOfWeek.SATURDAY || now.dayOfWeek == DayOfWeek.SUNDAY) return "Market closed (last close)"
+    val t = now.toLocalTime()
+    return when {
+        t.isBefore(LocalTime.of(9, 0)) -> "Before pre-open (last close)"
+        t.isBefore(LocalTime.of(9, 8)) -> "Pre-open session"
+        t.isBefore(LocalTime.of(9, 15)) -> "Pre-open: order matching"
+        !t.isAfter(LocalTime.of(15, 30)) -> "Live market"
+        else -> "Market closed (today's close)"
+    } + "  ·  auto-refresh " + (if (t.isBefore(LocalTime.of(9, 0)) || t.isAfter(LocalTime.of(15, 35))) "5 min" else "1 min")
+}
+
+@Composable
+private fun ColoredRow(cols: List<String>, colors: List<Color>, weights: List<Float>, bold: Boolean = false, bg: Color = Color.Transparent) {
+    Row(Modifier.fillMaxWidth().background(bg).padding(vertical = 3.dp)) {
+        cols.forEachIndexed { i, t ->
+            Text(
+                t, modifier = Modifier.weight(weights[i]), fontSize = 10.sp,
+                textAlign = if (i == 0) TextAlign.Start else TextAlign.End,
+                fontWeight = if (bold) FontWeight.Bold else FontWeight.Normal,
+                color = colors[i],
+            )
+        }
+    }
+}
+
+@Composable
+private fun AllIndicesCard(all: List<IndexRow>, error: String?) {
+    var byPct by rememberSaveable { mutableStateOf(true) }
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    val sorted = all.sortedByDescending { if (byPct) it.pct else it.change }
+    val shown = if (expanded) sorted else sorted.take(5)
+    Card(
+        Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+    ) {
+        Column(Modifier.padding(12.dp)) {
+            Text("All indices · daily performance (${all.size})", fontWeight = FontWeight.SemiBold)
+            Text(
+                "Top 5 by ${if (byPct) "% change" else "point change"}, highest first. Updates through pre-open and live market.",
+                fontSize = 10.sp, color = GRAY,
+            )
+            Row(Modifier.padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Choice("% change", byPct) { byPct = true }
+                Choice("Change (points)", !byPct) { byPct = false }
+            }
+            if (error != null) {
+                Text("Unavailable: $error", color = RED, fontSize = 11.sp)
+            } else if (all.isEmpty()) {
+                Text("No data yet.", fontSize = 12.sp)
+            } else {
+                IRow(listOf("INDEX", "LAST", "CHANGE", "%CHG"), true, bg = Color(0x22808080))
+                shown.forEach { r ->
+                    val c = if (r.change >= 0) GREEN else RED
+                    IRow(
+                        listOf(
+                            r.name, String.format(Locale.US, "%,.2f", r.last),
+                            String.format(Locale.US, "%+.2f", r.change), String.format(Locale.US, "%+.2f", r.pct),
+                        ),
+                        false, c, setOf(2, 3),
+                    )
+                }
+                if (sorted.size > 5) {
+                    OutlinedButton(onClick = { expanded = !expanded }, modifier = Modifier.padding(top = 8.dp)) {
+                        Text(if (expanded) "Hide remaining ${sorted.size - 5} ▴" else "Show remaining ${sorted.size - 5} ▾")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun IndexLeadersCard(s: SectorsUi, oi: Map<String, OiSpurt>, onPick: (String) -> Unit) {
+    var menu by remember { mutableStateOf(false) }
+    var byPct by rememberSaveable { mutableStateOf(true) }
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    val rows = s.idxStocks.filter { it.pct != null }
+        .sortedByDescending { if (byPct) it.pct ?: -999.0 else it.chg ?: -999.0 }
+    val shown = if (expanded) rows else rows.take(5)
+    val w = listOf(1.7f, 1.3f, 1.2f, 1.3f, 1.5f)
+    Card(
+        Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+    ) {
+        Column(Modifier.padding(12.dp)) {
+            Text("Top performers inside an index", fontWeight = FontWeight.SemiBold)
+            Text(
+                "Pick an index to see its best stocks today, with the change in futures OI (F&O stocks only).",
+                fontSize = 10.sp, color = GRAY,
+            )
+            Box(Modifier.padding(top = 8.dp)) {
+                OutlinedButton(onClick = { menu = true }) { Text((s.idxPick ?: "Choose index") + "  ▾") }
+                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                    INDEX_FILES.forEach { (name, _) ->
+                        DropdownMenuItem(text = { Text(name) }, onClick = { menu = false; expanded = false; onPick(name) })
+                    }
+                }
+            }
+            Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Choice("% change", byPct) { byPct = true }
+                Choice("Change (rupees)", !byPct) { byPct = false }
+            }
+            if (s.idxBusy) Text("Loading stocks ${s.idxDone} of ${s.idxTotal}…", fontSize = 11.sp, color = GRAY, modifier = Modifier.padding(top = 6.dp))
+            if (s.idxError != null) Text("Unavailable: ${s.idxError}", color = RED, fontSize = 11.sp)
+            if (rows.isNotEmpty()) {
+                Spacer(Modifier.height(6.dp))
+                ColoredRow(
+                    listOf("STOCK", "PRICE", "% CHG", "OI CHG %", "OI CHANGE"),
+                    List(5) { Color.Unspecified }, w, true, Color(0x22808080),
+                )
+                shown.forEach { r ->
+                    val o = oi[r.symbol]
+                    val p = r.pct ?: 0.0
+                    val c1 = arrowColor(p)
+                    val c2 = if (o == null) GRAY else arrowColor(o.changeInOI)
+                    ColoredRow(
+                        listOf(
+                            r.symbol,
+                            f2(r.price),
+                            "${arrow(p)} ${String.format(Locale.US, "%+.2f", p)}",
+                            if (o == null) "-" else String.format(Locale.US, "%+.2f", o.pct),
+                            if (o == null) "-" else String.format(Locale.US, "%+,.0f", o.changeInOI),
+                        ),
+                        listOf(Color.Unspecified, Color.Unspecified, c1, c2, c2), w,
+                    )
+                }
+                if (rows.size > 5) {
+                    OutlinedButton(onClick = { expanded = !expanded }, modifier = Modifier.padding(top = 8.dp)) {
+                        Text(if (expanded) "Hide remaining ${rows.size - 5} ▴" else "Show remaining ${rows.size - 5} ▾")
+                    }
+                }
+            }
+            val noPrice = s.idxStocks.count { it.pct == null }
+            if (noPrice > 0 && !s.idxBusy) Text("$noPrice stocks had no price data.", fontSize = 10.sp, color = GRAY)
+            Text(
+                "Before 9:15 the stock prices show the last session, because Yahoo has no pre-open prices. OI figures are for the futures contracts.",
+                fontSize = 10.sp, color = GRAY, modifier = Modifier.padding(top = 6.dp),
+            )
+        }
+    }
 }

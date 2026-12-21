@@ -247,6 +247,19 @@ class NseClient {
         return out
     }
 
+    /** Stock symbols in an NSE index, read from NSE's constituent list file. */
+    suspend fun getIndexConstituents(file: String): List<String> {
+        val csv = downloadText("https://nsearchives.nseindia.com/content/indices/$file")
+            ?: throw NseException("Could not download the $file list from NSE")
+        val lines = csv.lineSequence().toList()
+        val head = lines.firstOrNull()?.replace("\uFEFF", "")?.split(",")?.map { it.trim().uppercase() } ?: emptyList()
+        val iSym = head.indexOf("SYMBOL")
+        if (iSym < 0) throw NseException("Unexpected format in $file")
+        val out = lines.drop(1).mapNotNull { l -> l.split(",").getOrNull(iSym)?.trim()?.takeIf { it.isNotEmpty() } }
+        if (out.isEmpty()) throw NseException("$file had no stocks")
+        return out
+    }
+
     private var indexCache: Pair<Long, List<IndexRow>>? = null
 
     /** All NSE indices (name, last, change, %change, P/E, P/B, dividend yield, advances/declines). */
