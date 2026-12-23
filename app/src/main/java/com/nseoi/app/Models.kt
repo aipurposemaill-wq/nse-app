@@ -93,6 +93,7 @@ data class IndexRow(
     val last: Double, val change: Double, val pct: Double,
     val pe: Double, val pb: Double, val dy: Double,
     val advances: Int? = null, val declines: Int? = null, val unchanged: Int? = null,
+    val open: Double = 0.0, val prevClose: Double = 0.0,
 )
 
 data class ContractRow(val name: String, val expiry: LocalDate?, val ltp: Double?, val pChange: Double?)

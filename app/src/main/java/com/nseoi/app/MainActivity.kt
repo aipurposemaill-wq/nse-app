@@ -213,9 +213,10 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
 
     Column(Modifier.fillMaxSize()) {
         Text(
-            "📈 NSE Option Chain Analytics  v3.7", fontSize = 18.sp, fontWeight = FontWeight.Bold,
+            "📈 NSE Option Chain Analytics  v3.9", fontSize = 18.sp, fontWeight = FontWeight.Bold,
             modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 6.dp),
         )
+        IndexTicker(sec.all)
         ScrollableTabRow(selectedTabIndex = tab, edgePadding = 8.dp) {
             listOf("Dashboard", "Intraday", "Sectors", "Screener", "Settings").forEachIndexed { i, t ->
                 Tab(selected = tab == i, onClick = { tab = i }, text = { Text(t) })
@@ -1712,6 +1713,44 @@ private fun IndexLeadersCard(s: SectorsUi, oi: Map<String, OiSpurt>, onPick: (St
                 "Before 9:15 the stock prices show the last session, because Yahoo has no pre-open prices. OI figures are for the futures contracts.",
                 fontSize = 10.sp, color = GRAY, modifier = Modifier.padding(top = 6.dp),
             )
+        }
+    }
+}
+
+
+// ------------------------------------------- live index ticker (shown on every tab)
+private val TICKER_FIRST = listOf(
+    "NIFTY 50", "NIFTY BANK", "NIFTY FINANCIAL SERVICES", "NIFTY MIDCAP SELECT", "NIFTY NEXT 50", "INDIA VIX",
+)
+
+private fun tickerRank(r: IndexRow): Int {
+    val i = TICKER_FIRST.indexOf(r.name.uppercase())
+    return if (i < 0) 999 else i
+}
+
+/** Every NSE index: live value in small brackets, name below. Green if above the day's opening value, red if below. */
+@Composable
+private fun IndexTicker(all: List<IndexRow>) {
+    if (all.isEmpty()) return
+    val ordered = all.sortedWith(compareBy<IndexRow>({ tickerRank(it) }, { it.name }))
+    Row(
+        Modifier.fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surface)
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 12.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        ordered.forEach { r ->
+            val ref = if (r.open > 0.0) r.open else if (r.prevClose > 0.0) r.prevClose else r.last - r.change
+            val up = r.last >= ref
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(
+                    "(" + String.format(Locale.US, "%,.2f", r.last) + ")",
+                    fontSize = 11.sp, fontWeight = FontWeight.SemiBold,
+                    color = if (up) GREEN else RED,
+                )
+                Text(r.name, fontSize = 8.sp, color = GRAY, maxLines = 1, softWrap = false)
+            }
         }
     }
 }

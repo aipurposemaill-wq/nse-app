@@ -288,6 +288,8 @@ class NseClient {
                     advances = if (o.has("advances")) num(o.opt("advances")).toInt() else null,
                     declines = if (o.has("declines")) num(o.opt("declines")).toInt() else null,
                     unchanged = if (o.has("unchanged")) num(o.opt("unchanged")).toInt() else null,
+                    open = num(o.opt("open")),
+                    prevClose = num(o.opt("previousClose")),
                 ),
             )
         }
