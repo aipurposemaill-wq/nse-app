@@ -213,18 +213,17 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
 
     Column(Modifier.fillMaxSize()) {
         Text(
-            "📈 NSE Option Chain Analytics  v3.9", fontSize = 18.sp, fontWeight = FontWeight.Bold,
+            "📈 NSE Option Chain Analytics  v4.0", fontSize = 18.sp, fontWeight = FontWeight.Bold,
             modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 6.dp),
         )
-        IndexTicker(sec.all)
         ScrollableTabRow(selectedTabIndex = tab, edgePadding = 8.dp) {
             listOf("Dashboard", "Intraday", "Sectors", "Screener", "Settings").forEachIndexed { i, t ->
                 Tab(selected = tab == i, onClick = { tab = i }, text = { Text(t) })
             }
         }
         when (tab) {
-            0 -> DashboardScreen(st, vm::refreshNow, vm::setInstruments, market, { market = it }, mcxList, vm::loadMcxList)
-            1 -> IntradayScreen(st)
+            0 -> DashboardScreen(st, vm::refreshNow, vm::setInstruments, market, { market = it }, mcxList, vm::loadMcxList, sec.all)
+            1 -> IntradayScreen(st, sec.all)
             2 -> SectorsScreen(sec, scr.oi, vm::refreshSectorsNow, vm::pickIndex)
             3 -> ScreenerScreen(scr, vm::scanStocks, vm::setCriteria, vm::loadPcr, vm::loadNews)
             else -> SettingsScreen(st.settings, vm::applySettings)
@@ -292,6 +291,7 @@ fun DashboardScreen(
     st: UiState, onRefresh: () -> Unit, onSelect: (List<String>) -> Unit,
     market: String, onMarket: (String) -> Unit,
     mcxList: McxList, onReloadMcx: () -> Unit,
+    indices: List<IndexRow>,
 ) {
     var pickerOpen by rememberSaveable { mutableStateOf(false) }
     val tokens = tokensOf(st.settings.instruments)
@@ -338,10 +338,10 @@ fun DashboardScreen(
             ) { Text("${e.key}: ${e.value}", Modifier.padding(12.dp), fontSize = 12.sp, color = Color(0xFF78350F)) }
         }
         if (shown.isNotEmpty()) {
-            item { OiOverview(shown) }
-            item { SummaryCard(shown) }
+            item { OiOverview(shown, indices) }
+            item { SummaryCard(shown, indices) }
         }
-        items(shown, key = { it.key }) { CardView(it) }
+        items(shown, key = { it.key }) { CardView(it, indices) }
         if (shown.isEmpty() && !st.loading && st.errors.isEmpty()) {
             item { Text(if ((if (isMcx) mcxTokens else nseTokens).isEmpty()) "Use the button above to pick what to track." else "No data yet. Tap Refresh.") }
         }
@@ -356,14 +356,23 @@ fun DashboardScreen(
 }
 
 @Composable
-private fun SummaryCard(results: List<Analysis>) {
+private fun SummaryCard(results: List<Analysis>, idx: List<IndexRow>) {
     val withPcr = results.filter { it.stats.pcr != null }
     val hi = withPcr.maxByOrNull { it.stats.pcr ?: 0.0 }
     val lo = withPcr.minByOrNull { it.stats.pcr ?: 0.0 }
     fun score(r: Analysis) = r.stats.putChg - r.stats.callChg
     val bull = results.maxByOrNull { score(it) }
     val bear = results.minByOrNull { score(it) }
-    fun line(t: String, r: Analysis?) = if (r == null) "$t: —" else "$t: ${r.label} (PCR ${f2(r.stats.pcr)})"
+    fun line(t: String, r: Analysis?): AnnotatedString = buildAnnotatedString {
+        if (r == null) {
+            append("$t: —")
+        } else {
+            append("$t: ${r.label} ")
+            val lv = liveOf(r, idx)
+            if (lv != null) withStyle(SpanStyle(fontSize = 10.sp, color = lv.second)) { append("(${lv.first}) ") }
+            append("·  PCR ${f2(r.stats.pcr)}")
+        }
+    }
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp)) {
             Text(line("Highest PCR", hi), fontSize = 13.sp)
@@ -411,7 +420,7 @@ private fun StrikeTable(r: Analysis) {
 }
 
 @Composable
-private fun CardView(r: Analysis) {
+private fun CardView(r: Analysis, indices: List<IndexRow>) {
     var details by rememberSaveable(r.key) { mutableStateOf(false) }
     val s = r.stats
     val mcx = r.spec.market == "MCX"
@@ -426,7 +435,8 @@ private fun CardView(r: Analysis) {
         Column(Modifier.padding(14.dp)) {
             Row(verticalAlignment = Alignment.Top) {
                 Column(Modifier.weight(1f)) {
-                    Text(r.label, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold)
+                    val lv = liveOf(r, indices)
+                    Text(nameWithValue(r.label, lv?.first, lv?.second ?: GRAY, 12.sp), fontSize = 20.sp, fontWeight = FontWeight.ExtraBold)
                     Text("Expiry ${r.expiryText}  ·  Underlying ${f2(r.spot)}", fontSize = 12.sp, color = GRAY)
                 }
                 Pill(r.bias.name, biasColor(r.bias))
@@ -467,14 +477,14 @@ private fun CardView(r: Analysis) {
 
 // ------------------------------------------------------------ intraday
 @Composable
-fun IntradayScreen(st: UiState) {
+fun IntradayScreen(st: UiState, idx: List<IndexRow>) {
     if (st.results.isEmpty()) {
         Text("No analysis yet. Select instruments on the Dashboard and tap Refresh.", Modifier.padding(16.dp))
         return
     }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp)) {
         st.results.forEach { r ->
-            IntradaySection(r)
+            IntradaySection(r, idx)
             Spacer(Modifier.height(28.dp))
         }
         Text("Not financial advice. For educational use only.", fontSize = 11.sp, color = GRAY)
@@ -482,10 +492,21 @@ fun IntradayScreen(st: UiState) {
 }
 
 @Composable
-private fun IntradaySection(r: Analysis) {
+private fun IntradaySection(r: Analysis, idx: List<IndexRow>) {
     val setup = r.setup
     Column(Modifier.fillMaxWidth()) {
-        Text("${r.label} · Expiry ${r.expiryText}", fontSize = 18.sp, fontWeight = FontWeight.Bold)
+        val lv = liveOf(r, idx)
+        Text(
+            buildAnnotatedString {
+                append(r.label)
+                if (lv != null) {
+                    append(" ")
+                    withStyle(SpanStyle(fontSize = 11.sp, color = lv.second, fontWeight = FontWeight.Normal)) { append("(${lv.first})") }
+                }
+                append("  ·  Expiry ${r.expiryText}")
+            },
+            fontSize = 18.sp, fontWeight = FontWeight.Bold,
+        )
         Spacer(Modifier.height(6.dp))
         Pill(setup.setup, setupColor(setup.setup))
         BreadthRow(r.breadth, r.breadthNote)
@@ -677,7 +698,7 @@ fun SectorsScreen(s: SectorsUi, oi: Map<String, OiSpurt>, onRefresh: () -> Unit,
         if (s.loading) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
         item { SectoralChartCard(s.sectoral, s.indicesError) }
         item { AllIndicesCard(s.all, s.indicesError) }
-        item { IndexLeadersCard(s, oi, onPick) }
+        item { IndexLeadersCard(s, oi, s.all, onPick) }
         item {
             Text(
                 "Data: NSE India (index feed, index stock lists, F&O OI list) and Yahoo Finance (stock prices). May be delayed. Not financial advice.",
@@ -848,7 +869,7 @@ private fun OiChangeTable(r: Analysis) {
 }
 
 @Composable
-private fun OiOverview(items: List<Analysis>) {
+private fun OiOverview(items: List<Analysis>, indices: List<IndexRow>) {
     val w = listOf(1.5f, 1.3f, 1.3f, 1.4f, 1.4f)
     Card(
         Modifier.fillMaxWidth(),
@@ -870,7 +891,8 @@ private fun OiOverview(items: List<Analysis>) {
             items.forEach { r ->
                 val mcx = r.spec.market == "MCX"
                 Row(Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalAlignment = Alignment.Top) {
-                    Text(r.label, Modifier.weight(w[0]), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    val lv = liveOf(r, indices)
+                    Text(nameWithValue(r.label, lv?.first, lv?.second ?: GRAY, 8.sp), Modifier.weight(w[0]), fontSize = 11.sp, fontWeight = FontWeight.Bold)
                     Column(Modifier.weight(w[1]), horizontalAlignment = Alignment.End) {
                         Text(withPct("${arrow(r.stats.callChg)} ${chgText(r.stats.callChg, mcx)}", pctOf(r.stats.callChg, r.stats.callOi), 8.sp), fontSize = 11.sp, color = arrowColor(r.stats.callChg), fontWeight = FontWeight.SemiBold)
                     }
@@ -934,7 +956,8 @@ private fun SectoralChartCard(rows: List<IndexRow>, error: String?) {
 private fun SectorBarChart(rows: List<IndexRow>, usePct: Boolean) {
     val sorted = rows.sortedByDescending { if (usePct) it.pct else it.change }
     val values = sorted.map { if (usePct) it.pct else it.change }
-    val names = sorted.map { it.name.removePrefix("NIFTY ").removeSuffix(" INDEX").trim().take(16) }
+    val names = sorted.map { it.name.removePrefix("NIFTY ").removeSuffix(" INDEX").trim().take(13) + " (" + String.format(Locale.US, "%,.0f", it.last) + ")" }
+    val ups = sorted.map { idxUp(it) }
     Canvas(Modifier.fillMaxWidth().height(300.dp)) {
         val n = values.size
         val slot = size.width / n
@@ -987,6 +1010,7 @@ private fun SectorBarChart(rows: List<IndexRow>, usePct: Boolean) {
                 cv.save()
                 cv.translate(cx + 3.dp.toPx(), bandBottom)
                 cv.rotate(-90f)
+                labelPaint.color = android.graphics.Color.parseColor(if (ups[i]) "#4ADE80" else "#F87171")
                 cv.drawText(names[i], 0f, 0f, labelPaint)
                 cv.restore()
             }
@@ -1183,7 +1207,14 @@ private fun ScreenCard(
         Column(Modifier.padding(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text(s.symbol, fontSize = 17.sp, fontWeight = FontWeight.ExtraBold)
+                    Text(
+                        nameWithValue(
+                            s.symbol,
+                            s.price?.let { String.format(Locale.US, "%,.2f", it) },
+                            s.dayChg?.let { if (it >= 0) GREEN else RED } ?: GRAY, 11.sp,
+                        ),
+                        fontSize = 17.sp, fontWeight = FontWeight.ExtraBold,
+                    )
                     val r6 = if (s.ret6m == null) "n/a" else String.format(Locale.US, "%+.1f%%", s.ret6m)
                     Text("Price ${f2(s.price)}  ·  6-month $r6", fontSize = 12.sp, color = GRAY)
                 }
@@ -1509,15 +1540,21 @@ private fun OiSpurtCard(
                 val p = pcr[o.symbol]
                 val err = errs[o.symbol]
                 Column(Modifier.fillMaxWidth().clickable { onPcr(o.symbol) }) {
-                    IRow(
-                        listOf(
-                            o.symbol,
+                    Row(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
+                        Text(
+                            nameWithValue(o.symbol, String.format(Locale.US, "%,.2f", o.price), GRAY, 8.sp),
+                            Modifier.weight(2.4f), fontSize = 10.sp,
+                        )
+                        Text(
                             "${arrow(o.changeInOI)} ${String.format(Locale.US, "%+.2f", o.pct)}",
+                            Modifier.weight(1f), fontSize = 10.sp, textAlign = TextAlign.End, color = c,
+                        )
+                        Text(
                             String.format(Locale.US, "%+,.0f", o.changeInOI),
-                            fmtInt(o.latestOI),
-                        ),
-                        false, c, setOf(1, 2),
-                    )
+                            Modifier.weight(1f), fontSize = 10.sp, textAlign = TextAlign.End, color = c,
+                        )
+                        Text(fmtInt(o.latestOI), Modifier.weight(1f), fontSize = 10.sp, textAlign = TextAlign.End)
+                    }
                     if (o.symbol in busy) Text("Loading PCR…", fontSize = 10.sp, color = GRAY)
                     if (p != null) {
                         Text(
@@ -1624,16 +1661,17 @@ private fun AllIndicesCard(all: List<IndexRow>, error: String?) {
             } else if (all.isEmpty()) {
                 Text("No data yet.", fontSize = 12.sp)
             } else {
-                IRow(listOf("INDEX", "LAST", "CHANGE", "%CHG"), true, bg = Color(0x22808080))
+                IRow(listOf("INDEX (LIVE VALUE)", "CHANGE", "%CHG"), true, bg = Color(0x22808080))
                 shown.forEach { r ->
                     val c = if (r.change >= 0) GREEN else RED
-                    IRow(
-                        listOf(
-                            r.name, String.format(Locale.US, "%,.2f", r.last),
-                            String.format(Locale.US, "%+.2f", r.change), String.format(Locale.US, "%+.2f", r.pct),
-                        ),
-                        false, c, setOf(2, 3),
-                    )
+                    Row(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
+                        Text(
+                            nameWithValue(r.name, String.format(Locale.US, "%,.2f", r.last), if (idxUp(r)) GREEN else RED, 8.sp),
+                            Modifier.weight(2.4f), fontSize = 10.sp,
+                        )
+                        Text(String.format(Locale.US, "%+.2f", r.change), Modifier.weight(1f), fontSize = 10.sp, textAlign = TextAlign.End, color = c)
+                        Text(String.format(Locale.US, "%+.2f", r.pct), Modifier.weight(1f), fontSize = 10.sp, textAlign = TextAlign.End, color = c)
+                    }
                 }
                 if (sorted.size > 5) {
                     OutlinedButton(onClick = { expanded = !expanded }, modifier = Modifier.padding(top = 8.dp)) {
@@ -1646,7 +1684,10 @@ private fun AllIndicesCard(all: List<IndexRow>, error: String?) {
 }
 
 @Composable
-private fun IndexLeadersCard(s: SectorsUi, oi: Map<String, OiSpurt>, onPick: (String) -> Unit) {
+private fun IndexLeadersCard(s: SectorsUi, oi: Map<String, OiSpurt>, all: List<IndexRow>, onPick: (String) -> Unit) {
+    fun valueOf(name: String): IndexRow? =
+        all.firstOrNull { it.name.equals(name, ignoreCase = true) }
+            ?: all.firstOrNull { it.name.startsWith(name, ignoreCase = true) && !it.name.contains("25/50") }
     var menu by remember { mutableStateOf(false) }
     var byPct by rememberSaveable { mutableStateOf(true) }
     var expanded by rememberSaveable { mutableStateOf(false) }
@@ -1666,10 +1707,32 @@ private fun IndexLeadersCard(s: SectorsUi, oi: Map<String, OiSpurt>, onPick: (St
                 fontSize = 10.sp, color = GRAY,
             )
             Box(Modifier.padding(top = 8.dp)) {
-                OutlinedButton(onClick = { menu = true }) { Text((s.idxPick ?: "Choose index") + "  ▾") }
+                OutlinedButton(onClick = { menu = true }) {
+                    val pr = s.idxPick?.let { valueOf(it) }
+                    Text(
+                        nameWithValue(
+                            s.idxPick ?: "Choose index",
+                            pr?.let { String.format(Locale.US, "%,.2f", it.last) },
+                            if (pr != null && idxUp(pr)) GREEN else RED, 10.sp,
+                        ),
+                    )
+                    Text("  ▾")
+                }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                     INDEX_FILES.forEach { (name, _) ->
-                        DropdownMenuItem(text = { Text(name) }, onClick = { menu = false; expanded = false; onPick(name) })
+                        val iv = valueOf(name)
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    nameWithValue(
+                                        name,
+                                        iv?.let { String.format(Locale.US, "%,.2f", it.last) },
+                                        if (iv != null && idxUp(iv)) GREEN else RED, 10.sp,
+                                    ),
+                                )
+                            },
+                            onClick = { menu = false; expanded = false; onPick(name) },
+                        )
                     }
                 }
             }
@@ -1753,4 +1816,39 @@ private fun IndexTicker(all: List<IndexRow>) {
             }
         }
     }
+}
+
+
+// ------------------------------------------ live value shown in brackets beside names
+private fun indexFor(symbol: String, all: List<IndexRow>): IndexRow? {
+    val key = when (symbol) {
+        "NIFTY" -> "NIFTY 50"
+        "BANKNIFTY" -> "NIFTY BANK"
+        "FINNIFTY" -> "NIFTY FINANCIAL SERVICES"
+        "MIDCPNIFTY" -> "NIFTY MIDCAP SELECT"
+        "NIFTYNXT50" -> "NIFTY NEXT 50"
+        else -> return null
+    }
+    return all.firstOrNull { it.name.equals(key, ignoreCase = true) }
+}
+
+/** True when the index is at or above its day's opening value (previous close before the market opens). */
+private fun idxUp(r: IndexRow): Boolean {
+    val ref = if (r.open > 0.0) r.open else if (r.prevClose > 0.0) r.prevClose else r.last - r.change
+    return r.last >= ref
+}
+
+private fun nameWithValue(name: String, value: String?, color: Color, valueSize: TextUnit = 11.sp) = buildAnnotatedString {
+    append(name)
+    if (value != null) {
+        append(" ")
+        withStyle(SpanStyle(fontSize = valueSize, color = color, fontWeight = FontWeight.Normal)) { append("($value)") }
+    }
+}
+
+/** Live value text and colour for an instrument: index value (green/red vs day open) or the underlying value. */
+private fun liveOf(a: Analysis, all: List<IndexRow>): Pair<String, Color>? {
+    val ix = indexFor(a.spec.symbol, all)
+    if (ix != null) return Pair(String.format(Locale.US, "%,.2f", ix.last), if (idxUp(ix)) GREEN else RED)
+    return if (a.spot > 0.0) Pair(String.format(Locale.US, "%,.2f", a.spot), GRAY) else null
 }
