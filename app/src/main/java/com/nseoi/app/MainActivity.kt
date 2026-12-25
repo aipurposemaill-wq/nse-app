@@ -1,6 +1,11 @@
 package com.nseoi.app
 
+import android.content.ActivityNotFoundException
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
+import android.widget.Toast
 import android.net.Uri
 import android.graphics.Paint
 import android.os.Bundle
@@ -24,6 +29,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -64,6 +70,8 @@ import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -209,16 +217,17 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
     val sec by vm.sectors.collectAsState()
     val mcxList by vm.mcxList.collectAsState()
     val scr by vm.screener.collectAsState()
+    val aiUi by vm.ai.collectAsState()
     var market by rememberSaveable { mutableStateOf(if (isMarketOpen()) "NSE" else if (isMcxOpen()) "MCX" else "NSE") }
     var tab by rememberSaveable { mutableIntStateOf(0) }
 
     Column(Modifier.fillMaxSize()) {
         Text(
-            "📈 NSE Option Chain Analytics  v4.0", fontSize = 18.sp, fontWeight = FontWeight.Bold,
+            "📈 NSE Option Chain Analytics  v4.2", fontSize = 18.sp, fontWeight = FontWeight.Bold,
             modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 6.dp),
         )
         ScrollableTabRow(selectedTabIndex = tab, edgePadding = 8.dp) {
-            listOf("Dashboard", "Intraday", "Sectors", "Screener", "Settings").forEachIndexed { i, t ->
+            listOf("Dashboard", "Intraday", "Sectors", "Screener", "AI", "Settings").forEachIndexed { i, t ->
                 Tab(selected = tab == i, onClick = { tab = i }, text = { Text(t) })
             }
         }
@@ -227,6 +236,10 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
             1 -> IntradayScreen(st, sec.all)
             2 -> SectorsScreen(sec, scr.oi, vm::refreshSectorsNow, vm::pickIndex)
             3 -> ScreenerScreen(scr, vm::scanStocks, vm::setCriteria, vm::loadPcr, vm::loadNews)
+            4 -> AiScreen(
+                aiUi, vm::aiSaveConfig, vm::aiReview, vm::aiSecondOpinion, vm::aiSuggest, vm::aiPrepareFix,
+                vm::aiToggle, vm::aiClearSelection, vm::aiSaveFixed,
+            )
             else -> SettingsScreen(st.settings, vm::applySettings)
         }
     }
@@ -1852,4 +1865,324 @@ private fun liveOf(a: Analysis, all: List<IndexRow>): Pair<String, Color>? {
     val ix = indexFor(a.spec.symbol, all)
     if (ix != null) return Pair(String.format(Locale.US, "%,.2f", ix.last), if (idxUp(ix)) GREEN else RED)
     return if (a.spot > 0.0) Pair(String.format(Locale.US, "%,.2f", a.spot), GRAY) else null
+}
+
+
+// ------------------------------------------------------------------ AI tab
+private val AI_FILES = listOf(
+    "Analytics.kt", "MainActivity.kt", "MainViewModel.kt", "McxClient.kt",
+    "Models.kt", "NseClient.kt", "Screener.kt", "Ai.kt",
+)
+
+private fun copyRequest(ctx: Context, text: String) {
+    val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+    cm.setPrimaryClip(ClipData.newPlainText("Change request", text))
+    Toast.makeText(ctx, "Copied. Paste it into Claude.", Toast.LENGTH_LONG).show()
+}
+
+private fun openClaude(ctx: Context) {
+    try {
+        val i = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+            .setPackage("com.anthropic.claude").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        ctx.startActivity(i)
+    } catch (e: ActivityNotFoundException) {
+        try {
+            ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://claude.ai/new")))
+        } catch (e2: Exception) {
+            Toast.makeText(ctx, "Could not open Claude. Open it yourself and paste.", Toast.LENGTH_LONG).show()
+        }
+    }
+}
+
+private fun shareRequest(ctx: Context, text: String) {
+    val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)
+    ctx.startActivity(Intent.createChooser(send, "Send the change request to").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+}
+
+@Composable
+fun AiScreen(
+    ui: AiUi,
+    onSave: (AiConfig) -> Unit,
+    onReview: (String) -> Unit,
+    onSecond: () -> Unit,
+    onSuggest: (String) -> Unit,
+    onFix: (String) -> Unit,
+    onToggle: (String) -> Unit,
+    onClear: () -> Unit,
+    onSaveFixed: () -> Unit,
+) {
+    var scope by rememberSaveable { mutableStateOf("ALL") }
+    LazyColumn(
+        Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item { AiSetup(ui.config, onSave) }
+        item {
+            Column {
+                Text("Which code to check (one file costs less than all files)", fontSize = 11.sp, color = GRAY)
+                Row(
+                    Modifier.horizontalScroll(rememberScrollState()).padding(top = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Choice("All files", scope == "ALL") { scope = "ALL" }
+                    AI_FILES.forEach { f -> Choice(f.removeSuffix(".kt"), scope == f) { scope = f } }
+                }
+            }
+        }
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = { onReview(scope) }, enabled = !ui.busy, modifier = Modifier.fillMaxWidth()) {
+                    Text("1  Review the code (AI A)")
+                }
+                OutlinedButton(
+                    onClick = onSecond, enabled = !ui.busy && ui.findings.isNotEmpty(),
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("2  Second opinion: compare with AI B") }
+                OutlinedButton(onClick = { onSuggest(scope) }, enabled = !ui.busy, modifier = Modifier.fillMaxWidth()) {
+                    Text("3  Suggest improvements and new technology")
+                }
+            }
+        }
+        if (ui.busy) {
+            item {
+                Column {
+                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                    Text(ui.status, fontSize = 11.sp, color = GRAY, modifier = Modifier.padding(top = 4.dp))
+                }
+            }
+        }
+        if (ui.error != null) item { Text(ui.error, fontSize = 12.sp, color = RED) }
+        if (ui.selected.isNotEmpty() || ui.saveNote != null) {
+            item { ApprovalCard(ui, onClear, onSaveFixed) }
+        }
+
+        if (ui.findings.isNotEmpty()) {
+            item {
+                val agree = ui.verdicts.values.count { it.verdict == "agree" }
+                val dis = ui.verdicts.values.count { it.verdict == "disagree" }
+                Column {
+                    Text("Findings from AI A (${ui.findings.size})", fontWeight = FontWeight.SemiBold)
+                    Text("Tick the ones you want fixed, then approve.", fontSize = 11.sp, color = GRAY)
+                    if (ui.verdicts.isNotEmpty()) {
+                        Text(
+                            "AI B agrees with $agree, disagrees with $dis, and found ${ui.missed.size} more. " +
+                                "Problems both AIs agree on are the most likely to be real.",
+                            fontSize = 11.sp, color = GRAY,
+                        )
+                    }
+                }
+            }
+            items(ui.findings, key = { "A" + it.id }) { f ->
+                FindingCard(f, ui.verdicts[f.id], ui.fixes[f.id], f.id in ui.fixBusy, f.id in ui.selected, { onToggle(f.id) }) { onFix(f.id) }
+            }
+        }
+        if (ui.missed.isNotEmpty()) {
+            item { Text("Extra problems found only by AI B (${ui.missed.size})", fontWeight = FontWeight.SemiBold) }
+            items(ui.missed, key = { "B" + it.id }) { f ->
+                FindingCard(f, null, ui.fixes[f.id], f.id in ui.fixBusy, f.id in ui.selected, { onToggle(f.id) }) { onFix(f.id) }
+            }
+        }
+        if (ui.suggestions.isNotEmpty()) {
+            item { Text("Suggestions for further development (${ui.suggestions.size})", fontWeight = FontWeight.SemiBold) }
+            itemsIndexed(ui.suggestions) { i, sg ->
+                val id = "S" + (i + 1)
+                SuggestionCard(sg, id in ui.selected) { onToggle(id) }
+            }
+        }
+        item {
+            Text(
+                "AI can be wrong, so treat every result as a second opinion, not proof. The code is read from your GitHub repository " +
+                    "(main branch). Nothing is changed on GitHub or in this app by this screen. You decide what goes to Claude, " +
+                    "and you upload the result yourself.",
+                fontSize = 11.sp, color = GRAY,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ApprovalCard(ui: AiUi, onClear: () -> Unit, onSaveFixed: () -> Unit) {
+    val ctx = LocalContext.current
+    var approved by rememberSaveable { mutableStateOf(false) }
+    val request = if (ui.selected.isEmpty()) "" else buildChangeRequest(ui)
+    val fixable = ui.selected.count { ui.fixes[it]?.allOk == true }
+    Card(
+        Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        elevation = CardDefaults.cardElevation(defaultElevation = 3.dp),
+    ) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("Approval  ·  ${ui.selected.size} item(s) ticked", fontWeight = FontWeight.SemiBold)
+            if (ui.selected.isNotEmpty()) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = { approved = true }) { Text("Approve") }
+                    OutlinedButton(onClick = { approved = false; onClear() }) { Text("Clear ticks") }
+                }
+            }
+            if (approved && ui.selected.isNotEmpty()) {
+                Text("Approved. Choose where the code gets written:", fontSize = 12.sp)
+                Text(
+                    "A.  Send to Claude (best for most changes)", fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+                )
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = { copyRequest(ctx, request); openClaude(ctx) }) { Text("Copy and open Claude") }
+                    OutlinedButton(onClick = { copyRequest(ctx, request) }) { Text("Copy only") }
+                    OutlinedButton(onClick = { shareRequest(ctx, request) }) { Text("Share…") }
+                }
+                Text(
+                    "Paste the request in Claude. It reads the latest files from GitHub and gives you finished files to upload.",
+                    fontSize = 11.sp, color = GRAY,
+                )
+                Text("B.  Make the corrected file here (small fixes only)", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                OutlinedButton(onClick = onSaveFixed, enabled = fixable > 0) {
+                    Text("Save corrected file(s) to Downloads ($fixable ready)")
+                }
+                if (fixable == 0) {
+                    Text(
+                        "Needs a ticked finding with a prepared fix that matches the code exactly. Tap Prepare a fix on that finding first.",
+                        fontSize = 11.sp, color = GRAY,
+                    )
+                }
+                Text("Request preview", fontSize = 11.sp, color = GRAY)
+                Text(
+                    request.take(700) + if (request.length > 700) "…" else "",
+                    fontSize = 10.sp, fontFamily = FontFamily.Monospace,
+                )
+            }
+            if (ui.saveNote != null) Text(ui.saveNote, fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
+        }
+    }
+}
+
+@Composable
+private fun AiSetup(cfg: AiConfig, onSave: (AiConfig) -> Unit) {
+    var key by remember(cfg) { mutableStateOf(cfg.apiKey) }
+    var a by remember(cfg) { mutableStateOf(cfg.modelA) }
+    var b by remember(cfg) { mutableStateOf(cfg.modelB) }
+    var web by remember(cfg) { mutableStateOf(cfg.webSearch) }
+    var open by rememberSaveable { mutableStateOf(cfg.apiKey.isBlank()) }
+    Card(
+        Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+    ) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("AI assistant settings", fontWeight = FontWeight.SemiBold)
+                    Text(
+                        if (cfg.apiKey.isBlank()) "No API key saved yet" else "Key saved  ·  A: ${cfg.modelA}  ·  B: ${cfg.modelB}",
+                        fontSize = 11.sp, color = if (cfg.apiKey.isBlank()) RED else GREEN,
+                    )
+                }
+                OutlinedButton(onClick = { open = !open }) { Text(if (open) "Close" else "Edit") }
+            }
+            if (open) {
+                OutlinedTextField(
+                    value = key, onValueChange = { key = it }, label = { Text("Anthropic API key") },
+                    singleLine = true, visualTransformation = PasswordVisualTransformation(),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = a, onValueChange = { a = it }, label = { Text("AI A model (reviews and fixes)") },
+                    singleLine = true, modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = b, onValueChange = { b = it }, label = { Text("AI B model (second opinion)") },
+                    singleLine = true, modifier = Modifier.fillMaxWidth(),
+                )
+                SwitchRow("Search the web for the latest technology (suggestions)", web) { web = it }
+                Text(
+                    "The key stays on this phone. Each run uses your Anthropic account and costs money, so set a spending limit there.",
+                    fontSize = 10.sp, color = GRAY,
+                )
+                Button(onClick = { onSave(AiConfig(key.trim(), a.trim(), b.trim(), web)); open = false }) { Text("Save") }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FindingCard(
+    f: Finding, v: Verdict?, fix: FixPlan?, busy: Boolean,
+    checked: Boolean, onCheck: () -> Unit, onFix: () -> Unit,
+) {
+    Card(
+        Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+    ) {
+        Column(Modifier.padding(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(checked = checked, onCheckedChange = { onCheck() })
+                Pill(f.severity.uppercase(), when (f.severity) { "high" -> RED; "medium" -> AMBER; else -> GRAY })
+                Spacer(Modifier.width(8.dp))
+                Text(f.file, fontSize = 11.sp, color = GRAY)
+            }
+            Text(f.title, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 2.dp))
+            Text(f.detail, fontSize = 12.sp, modifier = Modifier.padding(top = 2.dp))
+            if (f.suggestion.isNotBlank()) {
+                Text("Suggested fix: ${f.suggestion}", fontSize = 12.sp, color = GRAY, modifier = Modifier.padding(top = 4.dp))
+            }
+            if (v != null) {
+                val text = when (v.verdict) {
+                    "agree" -> "AI B agrees ✓"
+                    "disagree" -> "AI B disagrees ✗"
+                    else -> "AI B is unsure ?"
+                } + (if (v.reason.isNotBlank()) ": ${v.reason}" else "")
+                val col = when (v.verdict) { "agree" -> GREEN; "disagree" -> RED; else -> AMBER }
+                Text(text, fontSize = 12.sp, color = col, modifier = Modifier.padding(top = 4.dp))
+            }
+            OutlinedButton(onClick = onFix, enabled = !busy, modifier = Modifier.padding(top = 8.dp)) {
+                Text(if (busy) "Preparing fix…" else if (fix == null) "Prepare a fix (preview only)" else "Prepare again")
+            }
+            if (fix != null) FixPreview(fix)
+        }
+    }
+}
+
+@Composable
+private fun FixPreview(p: FixPlan) {
+    Column(Modifier.padding(top = 8.dp)) {
+        if (p.explanation.isNotBlank()) Text(p.explanation, fontSize = 12.sp)
+        p.checks.forEach { Text(it, fontSize = 11.sp, color = if (it.startsWith("✓")) GREEN else RED) }
+        p.edits.forEach { e ->
+            Text(
+                "- " + e.old.take(240), fontSize = 10.sp, fontFamily = FontFamily.Monospace, color = RED,
+                modifier = Modifier.padding(top = 4.dp),
+            )
+            Text("+ " + e.new.take(240), fontSize = 10.sp, fontFamily = FontFamily.Monospace, color = GREEN)
+        }
+        Text(
+            if (p.allOk) "This fix matches the code exactly. Tick the finding and approve to save the corrected file."
+            else "This fix does not match the code exactly, so it cannot be saved here. Send it to Claude instead.",
+            fontSize = 11.sp, color = GRAY, modifier = Modifier.padding(top = 6.dp),
+        )
+    }
+}
+
+@Composable
+private fun SuggestionCard(sg: Suggestion, checked: Boolean, onCheck: () -> Unit) {
+    Card(
+        Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+    ) {
+        Column(Modifier.padding(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(checked = checked, onCheckedChange = { onCheck() })
+                Text(sg.title, Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
+                Pill(
+                    sg.effort.uppercase().ifBlank { "?" },
+                    when (sg.effort.lowercase()) { "small" -> GREEN; "medium" -> AMBER; else -> RED },
+                )
+            }
+            Text(sg.benefit, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
+            Text(sg.detail, fontSize = 12.sp, color = GRAY, modifier = Modifier.padding(top = 2.dp))
+            if (sg.technology.isNotBlank()) {
+                Text("Technology: ${sg.technology}", fontSize = 11.sp, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 4.dp))
+            }
+        }
+    }
 }

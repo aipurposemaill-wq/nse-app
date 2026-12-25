@@ -91,6 +91,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val mcx = McxClient(app.applicationContext)
     private val yahoo = YahooClient()
     private val news = NewsClient()
+    private val aiPrefs = app.getSharedPreferences("ai", android.content.Context.MODE_PRIVATE)
+    private val aiClient = AiClient()
+    private var aiSources: Map<String, String> = emptyMap()
+
+    private fun loadAiConfig() = AiConfig(
+        apiKey = aiPrefs.getString("key", "") ?: "",
+        modelA = aiPrefs.getString("a", "claude-sonnet-5-6") ?: "claude-sonnet-5-6",
+        modelB = aiPrefs.getString("b", "claude-opus-5-6") ?: "claude-opus-5-6",
+        webSearch = aiPrefs.getBoolean("web", true),
+    )
+
+    private val _ai = MutableStateFlow(AiUi(config = loadAiConfig()))
+    val ai: StateFlow<AiUi> = _ai.asStateFlow()
     private val _screener = MutableStateFlow(ScreenerUi())
     val screener: StateFlow<ScreenerUi> = _screener.asStateFlow()
     private val _mcxList = MutableStateFlow(McxList())
@@ -288,6 +301,155 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 _screener.update { it.copy(pcrErr = it.pcrErr + (symbol to (e.message ?: e.toString()))) }
             } finally {
                 _screener.update { it.copy(pcrBusy = it.pcrBusy - symbol) }
+            }
+        }
+    }
+
+    fun aiToggle(id: String) {
+        _ai.update { it.copy(selected = if (id in it.selected) it.selected - id else it.selected + id) }
+    }
+
+    fun aiClearSelection() {
+        _ai.update { it.copy(selected = emptySet(), saveNote = null) }
+    }
+
+    private fun saveToDownloads(folder: String, name: String, text: String) {
+        if (android.os.Build.VERSION.SDK_INT < 29) {
+            throw IllegalStateException("Saving to Downloads needs Android 10 or newer. Use the Claude option instead.")
+        }
+        val ctx = getApplication<Application>()
+        val values = android.content.ContentValues().apply {
+            put(android.provider.MediaStore.Downloads.DISPLAY_NAME, name)
+            put(android.provider.MediaStore.Downloads.MIME_TYPE, "application/octet-stream")
+            put(android.provider.MediaStore.Downloads.RELATIVE_PATH, android.os.Environment.DIRECTORY_DOWNLOADS + "/" + folder)
+        }
+        val uri = ctx.contentResolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+            ?: throw IllegalStateException("Could not create the file in Downloads")
+        ctx.contentResolver.openOutputStream(uri)?.use { it.write(text.toByteArray(Charsets.UTF_8)) }
+    }
+
+    /** Applies the selected, prepared fixes to the files read from GitHub and saves the corrected files to Downloads. */
+    fun aiSaveFixed() {
+        val cur = _ai.value
+        val plans = cur.selected.mapNotNull { cur.fixes[it] }.filter { it.allOk }
+        if (plans.isEmpty()) {
+            _ai.update { it.copy(saveNote = "No prepared fix is ticked. Tick a finding and tap Prepare a fix first.") }
+            return
+        }
+        viewModelScope.launch {
+            try {
+                val byFile = plans.flatMap { it.edits }.groupBy { it.file }
+                val out = LinkedHashMap<String, String>()
+                val skipped = ArrayList<String>()
+                for ((file, list) in byFile) {
+                    val src = aiSources[file]
+                    val result = if (src == null) null else applyEdits(src, list)
+                    if (result == null) skipped.add(file) else out[file] = result
+                }
+                if (out.isEmpty()) throw IllegalStateException("The ticked fixes could not be applied (they overlap or no longer match).")
+                val ts = ZonedDateTime.now(IST).format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss", Locale.ENGLISH))
+                val folder = "NSE-AI-fixes/" + ts
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    out.forEach { (name, text) -> saveToDownloads(folder, name, text) }
+                }
+                val note = "Saved " + out.size + " file(s) to Downloads/" + folder + ": " + out.keys.joinToString(", ") +
+                    ". Upload them to the app folder on GitHub, then check the build." +
+                    (if (skipped.isNotEmpty()) " Not saved (could not apply): " + skipped.joinToString(", ") + "." else "")
+                _ai.update { it.copy(saveNote = note) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _ai.update { it.copy(saveNote = "Could not save: " + (e.message ?: e.toString())) }
+            }
+        }
+    }
+
+    fun aiSaveConfig(c: AiConfig) {
+        aiPrefs.edit().putString("key", c.apiKey.trim()).putString("a", c.modelA.trim()).putString("b", c.modelB.trim())
+            .putBoolean("web", c.webSearch).apply()
+        _ai.update { it.copy(config = c.copy(apiKey = c.apiKey.trim()), error = null) }
+    }
+
+    private fun aiRun(label: String, block: suspend () -> Unit) {
+        if (_ai.value.busy) return
+        if (_ai.value.config.apiKey.isBlank()) {
+            _ai.update { it.copy(error = "Enter and save your Anthropic API key first.") }
+            return
+        }
+        viewModelScope.launch {
+            _ai.update { it.copy(busy = true, error = null, status = label) }
+            try {
+                block()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _ai.update { it.copy(error = e.message ?: e.toString()) }
+            } finally {
+                _ai.update { it.copy(busy = false, status = "") }
+            }
+        }
+    }
+
+    fun aiReview(scope: String) = aiRun("Reading the code from GitHub…") {
+        val names = if (scope == "ALL") aiClient.files else listOf(scope)
+        aiSources = aiClient.fetchSources(names)
+        val cfg = _ai.value.config
+        _ai.update { it.copy(status = "AI A (${cfg.modelA}) is reviewing ${aiSources.size} file(s). This can take a few minutes…") }
+        val reply = aiClient.call(cfg, cfg.modelA, REVIEW_SYSTEM, reviewPrompt(aiSources), false, 12000)
+        val f = parseFindings(reply)
+        _ai.update { it.copy(findings = f, verdicts = emptyMap(), missed = emptyList(), fixes = emptyMap(), scopeUsed = scope) }
+    }
+
+    fun aiSecondOpinion() = aiRun("Reading the code from GitHub…") {
+        val cur = _ai.value
+        if (cur.findings.isEmpty()) error("Run step 1 first.")
+        if (aiSources.isEmpty()) {
+            aiSources = aiClient.fetchSources(if (cur.scopeUsed == "ALL" || cur.scopeUsed.isEmpty()) aiClient.files else listOf(cur.scopeUsed))
+        }
+        val arr = org.json.JSONArray()
+        cur.findings.forEach {
+            arr.put(
+                org.json.JSONObject().put("id", it.id).put("severity", it.severity).put("file", it.file)
+                    .put("title", it.title).put("detail", it.detail),
+            )
+        }
+        _ai.update { it.copy(status = "AI B (${cur.config.modelB}) is checking AI A's findings. This can take a few minutes…") }
+        val reply = aiClient.call(cur.config, cur.config.modelB, SECOND_SYSTEM, secondPrompt(aiSources, arr.toString()), false, 12000)
+        val r = parseSecond(reply)
+        _ai.update { it.copy(verdicts = r.first, missed = r.second) }
+    }
+
+    fun aiSuggest(scope: String) = aiRun("Reading the code from GitHub…") {
+        val names = if (scope == "ALL") aiClient.files else listOf(scope)
+        aiSources = aiClient.fetchSources(names)
+        val cfg = _ai.value.config
+        _ai.update { it.copy(status = "AI is thinking about improvements" + (if (cfg.webSearch) " and checking the web" else "") + "…") }
+        val reply = aiClient.call(cfg, cfg.modelA, SUGGEST_SYSTEM, suggestPrompt(aiSources), cfg.webSearch, 12000)
+        _ai.update { it.copy(suggestions = parseSuggestions(reply), scopeUsed = scope) }
+    }
+
+    fun aiPrepareFix(id: String) {
+        val cfg = _ai.value.config
+        if (cfg.apiKey.isBlank()) {
+            _ai.update { it.copy(error = "Enter and save your Anthropic API key first.") }
+            return
+        }
+        val f = (_ai.value.findings + _ai.value.missed).firstOrNull { it.id == id } ?: return
+        if (id in _ai.value.fixBusy) return
+        viewModelScope.launch {
+            _ai.update { it.copy(fixBusy = it.fixBusy + id, error = null) }
+            try {
+                if (!aiSources.containsKey(f.file)) aiSources = aiSources + aiClient.fetchSources(listOf(f.file))
+                val text = aiSources[f.file] ?: error("File ${f.file} was not found on GitHub")
+                val reply = aiClient.call(cfg, cfg.modelA, FIX_SYSTEM, fixPrompt(f, f.file, text), false, 8000)
+                val plan = parseFix(reply, aiSources)
+                _ai.update { it.copy(fixes = it.fixes + (id to plan)) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _ai.update { it.copy(error = e.message ?: e.toString()) }
+            } finally {
+                _ai.update { it.copy(fixBusy = it.fixBusy - id) }
             }
         }
     }
