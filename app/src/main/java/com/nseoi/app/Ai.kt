@@ -12,10 +12,20 @@ import java.io.IOException
 import java.util.concurrent.TimeUnit
 
 data class AiConfig(
-    val apiKey: String = "",
-    val modelA: String = "claude-sonnet-5-6",
-    val modelB: String = "claude-opus-5-6",
+    val claudeKey: String = "",
+    val geminiKey: String = "",
+    val providerA: String = "gemini",
+    val modelA: String = "gemini-3.5-flash",
+    val providerB: String = "gemini",
+    val modelB: String = "gemini-3.8-flash",
     val webSearch: Boolean = true,
+)
+
+fun keyOf(c: AiConfig, provider: String): String = if (provider == "claude") c.claudeKey else c.geminiKey
+
+val AI_SOURCE_FILES = listOf(
+    "Analytics.kt", "MainActivity.kt", "MainViewModel.kt", "McxClient.kt",
+    "Models.kt", "NseClient.kt", "Screener.kt", "Ai.kt",
 )
 
 data class Finding(
@@ -45,6 +55,9 @@ data class AiUi(
     val scopeUsed: String = "",
     val selected: Set<String> = emptySet(),
     val saveNote: String? = null,
+    val hasPin: Boolean = false,
+    val unlocked: Boolean = false,
+    val pinMsg: String? = null,
 )
 
 const val REVIEW_SYSTEM = "You are a senior Android, Kotlin and Jetpack Compose engineer doing a careful code review. " +
@@ -207,10 +220,7 @@ class AiClient {
         .readTimeout(600, TimeUnit.SECONDS)
         .build()
 
-    val files = listOf(
-        "Analytics.kt", "MainActivity.kt", "MainViewModel.kt", "McxClient.kt",
-        "Models.kt", "NseClient.kt", "Screener.kt", "Ai.kt",
-    )
+    val files = AI_SOURCE_FILES
     private val base = "https://raw.githubusercontent.com/aipurposemaill-wq/nse-app/main/app/src/main/java/com/nseoi/app/"
 
     /** Reads the current source files from the public GitHub repository (main branch). */
@@ -230,7 +240,50 @@ class AiClient {
         out
     }
 
-    suspend fun call(cfg: AiConfig, model: String, system: String, user: String, web: Boolean, maxTokens: Int = 12000): String =
+    suspend fun call(
+        cfg: AiConfig, provider: String, model: String, system: String, user: String, web: Boolean, maxTokens: Int = 12000,
+    ): String =
+        if (provider == "claude") callClaude(cfg, model, system, user, web, maxTokens)
+        else callGemini(cfg, model, system, user, maxTokens)
+
+    private suspend fun callGemini(cfg: AiConfig, model: String, system: String, user: String, maxTokens: Int): String =
+        withContext(Dispatchers.IO) {
+            val body = JSONObject()
+                .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", system))))
+                .put(
+                    "contents",
+                    JSONArray().put(JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", user)))),
+                )
+                .put("generationConfig", JSONObject().put("maxOutputTokens", maxTokens).put("responseMimeType", "application/json"))
+            val req = Request.Builder()
+                .url("https://generativelanguage.googleapis.com/v1beta/models/" + model + ":generateContent")
+                .header("x-goog-api-key", cfg.geminiKey.trim())
+                .header("content-type", "application/json")
+                .post(body.toString().toRequestBody("application/json".toMediaType()))
+                .build()
+            http.newCall(req).execute().use { r ->
+                val text = r.body?.string() ?: ""
+                if (r.code != 200) {
+                    val msg = try {
+                        JSONObject(text).optJSONObject("error")?.optString("message")
+                    } catch (e: Exception) {
+                        null
+                    }
+                    val hint = if (r.code == 429) " The free limit was reached. Wait a minute and try again, or check one file at a time." else ""
+                    throw IOException("AI request failed (HTTP " + r.code + "): " + (msg ?: text.take(200)) + "." + hint)
+                }
+                val parts = JSONObject(text).optJSONArray("candidates")?.optJSONObject(0)?.optJSONObject("content")?.optJSONArray("parts")
+                    ?: throw IOException("Gemini returned no answer (it may have blocked the request)")
+                val sb = StringBuilder()
+                for (i in 0 until parts.length()) {
+                    val p = parts.optJSONObject(i) ?: continue
+                    if (!p.optBoolean("thought", false)) sb.append(p.optString("text"))
+                }
+                sb.toString()
+            }
+        }
+
+    private suspend fun callClaude(cfg: AiConfig, model: String, system: String, user: String, web: Boolean, maxTokens: Int): String =
         withContext(Dispatchers.IO) {
             val body = JSONObject()
                 .put("model", model)
@@ -245,7 +298,7 @@ class AiClient {
             }
             val req = Request.Builder()
                 .url("https://api.anthropic.com/v1/messages")
-                .header("x-api-key", cfg.apiKey.trim())
+                .header("x-api-key", cfg.claudeKey.trim())
                 .header("anthropic-version", "2023-06-01")
                 .header("content-type", "application/json")
                 .post(body.toString().toRequestBody("application/json".toMediaType()))
@@ -331,3 +384,23 @@ fun buildChangeRequest(ui: AiUi): String {
     sb.append("- If any item looks wrong or risky, tell me instead of changing it.\n")
     return sb.toString()
 }
+
+
+private fun fileLinks(): String = AI_SOURCE_FILES.joinToString("\n") { "- " + RAW_BASE + it }
+
+/** Prompt to paste into any AI chat app (no API key needed). */
+fun appReviewPrompt(): String =
+    APP_DESCRIPTION + "\n\nPlease open and read these files from my public GitHub repository:\n" + fileLinks() +
+        "\n\nThen review them as a careful senior Android engineer. I am not a programmer, so use plain simple English.\n" +
+        "1. Give a numbered list of real problems (crashes, wrong calculations, parsing that can fail, security, user-interface bugs). " +
+        "For each: severity (high, medium or low), the file, what is wrong, why it matters, and how to fix it.\n" +
+        "2. Then suggest up to 10 improvements for further development, including newer technology that would clearly help, " +
+        "with the effort for each (small, medium or large).\n" +
+        "If you cannot open the links, tell me and I will paste the files."
+
+fun appSecondPrompt(): String =
+    APP_DESCRIPTION + "\n\nI will paste another AI's code review at the bottom of this message. Please open and read these files " +
+        "from my public GitHub repository:\n" + fileLinks() +
+        "\n\nThen check each point of the other review against the real code. For each point say agree, disagree or unsure with a " +
+        "short reason, in plain simple English. After that, list any important problems the other review missed. " +
+        "If you cannot open the links, tell me.\n\nTHE OTHER AI'S REVIEW:\n"

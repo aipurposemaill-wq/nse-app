@@ -223,7 +223,7 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
 
     Column(Modifier.fillMaxSize()) {
         Text(
-            "📈 NSE Option Chain Analytics  v4.2", fontSize = 18.sp, fontWeight = FontWeight.Bold,
+            "📈 NSE Option Chain Analytics  v4.3", fontSize = 18.sp, fontWeight = FontWeight.Bold,
             modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 6.dp),
         )
         ScrollableTabRow(selectedTabIndex = tab, edgePadding = 8.dp) {
@@ -239,6 +239,7 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
             4 -> AiScreen(
                 aiUi, vm::aiSaveConfig, vm::aiReview, vm::aiSecondOpinion, vm::aiSuggest, vm::aiPrepareFix,
                 vm::aiToggle, vm::aiClearSelection, vm::aiSaveFixed,
+                vm::adminSetPin, vm::adminUnlock, vm::adminLock,
             )
             else -> SettingsScreen(st.settings, vm::applySettings)
         }
@@ -1876,27 +1877,98 @@ private val AI_FILES = listOf(
 
 private fun copyRequest(ctx: Context, text: String) {
     val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-    cm.setPrimaryClip(ClipData.newPlainText("Change request", text))
-    Toast.makeText(ctx, "Copied. Paste it into Claude.", Toast.LENGTH_LONG).show()
+    cm.setPrimaryClip(ClipData.newPlainText("Request", text))
+    Toast.makeText(ctx, "Copied. Paste it into the AI app.", Toast.LENGTH_LONG).show()
 }
 
-private fun openClaude(ctx: Context) {
+private fun openApp(ctx: Context, pkg: String, fallbackUrl: String) {
     try {
         val i = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-            .setPackage("com.anthropic.claude").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            .setPackage(pkg).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         ctx.startActivity(i)
     } catch (e: ActivityNotFoundException) {
         try {
-            ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://claude.ai/new")))
+            ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(fallbackUrl)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         } catch (e2: Exception) {
-            Toast.makeText(ctx, "Could not open Claude. Open it yourself and paste.", Toast.LENGTH_LONG).show()
+            Toast.makeText(ctx, "Could not open the app. Open it yourself and paste.", Toast.LENGTH_LONG).show()
         }
     }
 }
 
+private fun openClaude(ctx: Context) = openApp(ctx, "com.anthropic.claude", "https://claude.ai/new")
+
 private fun shareRequest(ctx: Context, text: String) {
     val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)
     ctx.startActivity(Intent.createChooser(send, "Send the change request to").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+}
+
+@Composable
+private fun AdminGate(ui: AiUi, onSetPin: (String, String) -> Unit, onUnlock: (String) -> Unit) {
+    var pin by remember { mutableStateOf("") }
+    var pin2 by remember { mutableStateOf("") }
+    Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text("AI assistant  ·  admin only", fontSize = 18.sp, fontWeight = FontWeight.Bold)
+        if (!ui.hasPin) {
+            Text("Set an admin PIN (4 to 8 digits). Only a person who knows it can open this tab.", fontSize = 13.sp)
+            OutlinedTextField(
+                value = pin, onValueChange = { pin = it.filter { c -> c.isDigit() }.take(8) }, label = { Text("New PIN") },
+                singleLine = true, visualTransformation = PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = pin2, onValueChange = { pin2 = it.filter { c -> c.isDigit() }.take(8) }, label = { Text("Repeat PIN") },
+                singleLine = true, visualTransformation = PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Button(onClick = { onSetPin(pin, pin2) }) { Text("Save PIN and open") }
+        } else {
+            Text("Enter the admin PIN to open the AI tools.", fontSize = 13.sp)
+            OutlinedTextField(
+                value = pin, onValueChange = { pin = it.filter { c -> c.isDigit() }.take(8) }, label = { Text("PIN") },
+                singleLine = true, visualTransformation = PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Button(onClick = { onUnlock(pin); pin = "" }) { Text("Unlock") }
+        }
+        if (ui.pinMsg != null) Text(ui.pinMsg, color = RED, fontSize = 12.sp)
+        Text(
+            "This lock keeps other people who use your phone out of the AI tools. It is a convenience lock, not bank-level security. " +
+                "If you forget the PIN, clear the app's data in Android settings.",
+            fontSize = 11.sp, color = GRAY,
+        )
+    }
+}
+
+@Composable
+private fun NoKeyCard() {
+    val ctx = LocalContext.current
+    Card(
+        Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+    ) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("No key? Use a free AI app", fontWeight = FontWeight.SemiBold)
+            Text(
+                "Copies a ready-made review request (with links to your code on GitHub) and opens the app. Paste it there. " +
+                    "Results appear in that app, not here.",
+                fontSize = 11.sp, color = GRAY,
+            )
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = { copyRequest(ctx, appReviewPrompt()); openApp(ctx, "com.anthropic.claude", "https://claude.ai/new") }) { Text("Claude") }
+                OutlinedButton(onClick = { copyRequest(ctx, appReviewPrompt()); openApp(ctx, "com.google.android.apps.bard", "https://gemini.google.com/app") }) { Text("Gemini") }
+                OutlinedButton(onClick = { copyRequest(ctx, appReviewPrompt()); openApp(ctx, "com.openai.chatgpt", "https://chatgpt.com/") }) { Text("ChatGPT") }
+            }
+            OutlinedButton(onClick = { copyRequest(ctx, appSecondPrompt()) }) { Text("Copy second-opinion request") }
+            Text(
+                "For a second opinion: copy the first AI's answer, open a different AI app, paste this request, then paste the first answer under it.",
+                fontSize = 10.sp, color = GRAY,
+            )
+        }
+    }
 }
 
 @Composable
@@ -1910,17 +1982,31 @@ fun AiScreen(
     onToggle: (String) -> Unit,
     onClear: () -> Unit,
     onSaveFixed: () -> Unit,
+    onSetPin: (String, String) -> Unit,
+    onUnlock: (String) -> Unit,
+    onLock: () -> Unit,
 ) {
+    if (!ui.unlocked) {
+        AdminGate(ui, onSetPin, onUnlock)
+        return
+    }
     var scope by rememberSaveable { mutableStateOf("ALL") }
     LazyColumn(
         Modifier.fillMaxSize(),
         contentPadding = PaddingValues(12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("AI assistant  ·  admin", Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
+                OutlinedButton(onClick = onLock) { Text("Lock") }
+            }
+        }
+        item { NoKeyCard() }
         item { AiSetup(ui.config, onSave) }
         item {
             Column {
-                Text("Which code to check (one file costs less than all files)", fontSize = 11.sp, color = GRAY)
+                Text("Which code to check (one file uses less of the free limit)", fontSize = 11.sp, color = GRAY)
                 Row(
                     Modifier.horizontalScroll(rememberScrollState()).padding(top = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -1993,7 +2079,7 @@ fun AiScreen(
         item {
             Text(
                 "AI can be wrong, so treat every result as a second opinion, not proof. The code is read from your GitHub repository " +
-                    "(main branch). Nothing is changed on GitHub or in this app by this screen. You decide what goes to Claude, " +
+                    "(main branch). Nothing is changed on GitHub or in this app by this screen. You decide what goes to an AI, " +
                     "and you upload the result yourself.",
                 fontSize = 11.sp, color = GRAY,
             )
@@ -2022,16 +2108,14 @@ private fun ApprovalCard(ui: AiUi, onClear: () -> Unit, onSaveFixed: () -> Unit)
             }
             if (approved && ui.selected.isNotEmpty()) {
                 Text("Approved. Choose where the code gets written:", fontSize = 12.sp)
-                Text(
-                    "A.  Send to Claude (best for most changes)", fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
-                )
+                Text("A.  Send to an AI app (best for most changes)", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(onClick = { copyRequest(ctx, request); openClaude(ctx) }) { Text("Copy and open Claude") }
                     OutlinedButton(onClick = { copyRequest(ctx, request) }) { Text("Copy only") }
                     OutlinedButton(onClick = { shareRequest(ctx, request) }) { Text("Share…") }
                 }
                 Text(
-                    "Paste the request in Claude. It reads the latest files from GitHub and gives you finished files to upload.",
+                    "Paste the request in the AI app. It reads the latest files from GitHub and gives you finished files to upload.",
                     fontSize = 11.sp, color = GRAY,
                 )
                 Text("B.  Make the corrected file here (small fixes only)", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
@@ -2057,11 +2141,17 @@ private fun ApprovalCard(ui: AiUi, onClear: () -> Unit, onSaveFixed: () -> Unit)
 
 @Composable
 private fun AiSetup(cfg: AiConfig, onSave: (AiConfig) -> Unit) {
-    var key by remember(cfg) { mutableStateOf(cfg.apiKey) }
-    var a by remember(cfg) { mutableStateOf(cfg.modelA) }
-    var b by remember(cfg) { mutableStateOf(cfg.modelB) }
+    val ctx = LocalContext.current
+    var ck by remember(cfg) { mutableStateOf(cfg.claudeKey) }
+    var gk by remember(cfg) { mutableStateOf(cfg.geminiKey) }
+    var pa by remember(cfg) { mutableStateOf(cfg.providerA) }
+    var ma by remember(cfg) { mutableStateOf(cfg.modelA) }
+    var pb by remember(cfg) { mutableStateOf(cfg.providerB) }
+    var mb by remember(cfg) { mutableStateOf(cfg.modelB) }
     var web by remember(cfg) { mutableStateOf(cfg.webSearch) }
-    var open by rememberSaveable { mutableStateOf(cfg.apiKey.isBlank()) }
+    val readyA = keyOf(cfg, cfg.providerA).isNotBlank()
+    val readyB = keyOf(cfg, cfg.providerB).isNotBlank()
+    var open by rememberSaveable { mutableStateOf(!readyA) }
     Card(
         Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -2070,34 +2160,62 @@ private fun AiSetup(cfg: AiConfig, onSave: (AiConfig) -> Unit) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text("AI assistant settings", fontWeight = FontWeight.SemiBold)
+                    Text("AI settings (needs an API key)", fontWeight = FontWeight.SemiBold)
                     Text(
-                        if (cfg.apiKey.isBlank()) "No API key saved yet" else "Key saved  ·  A: ${cfg.modelA}  ·  B: ${cfg.modelB}",
-                        fontSize = 11.sp, color = if (cfg.apiKey.isBlank()) RED else GREEN,
+                        if (!readyA) "No key saved for AI A (${cfg.providerA})"
+                        else "AI A: ${cfg.modelA} ✓" + (if (readyB) "  ·  AI B: ${cfg.modelB} ✓" else "  ·  AI B: no key"),
+                        fontSize = 11.sp, color = if (readyA) GREEN else RED,
                     )
                 }
                 OutlinedButton(onClick = { open = !open }) { Text(if (open) "Close" else "Edit") }
             }
             if (open) {
+                Text("Free key: Google Gemini (no card needed).", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                OutlinedButton(onClick = {
+                    ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://aistudio.google.com/apikey")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                }) { Text("Open Google AI Studio to get a free key") }
                 OutlinedTextField(
-                    value = key, onValueChange = { key = it }, label = { Text("Anthropic API key") },
-                    singleLine = true, visualTransformation = PasswordVisualTransformation(),
-                    modifier = Modifier.fillMaxWidth(),
+                    value = gk, onValueChange = { gk = it }, label = { Text("Gemini API key (free)") },
+                    singleLine = true, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth(),
                 )
                 OutlinedTextField(
-                    value = a, onValueChange = { a = it }, label = { Text("AI A model (reviews and fixes)") },
+                    value = ck, onValueChange = { ck = it }, label = { Text("Claude API key (paid, optional)") },
+                    singleLine = true, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth(),
+                )
+                Text("AI A (reviews, suggestions, fixes)", fontSize = 12.sp, color = GRAY)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Choice("Gemini (free)", pa == "gemini") { pa = "gemini" }
+                    Choice("Claude (paid)", pa == "claude") { pa = "claude" }
+                }
+                OutlinedTextField(
+                    value = ma, onValueChange = { ma = it }, label = { Text("AI A model name") },
                     singleLine = true, modifier = Modifier.fillMaxWidth(),
                 )
+                Text("AI B (second opinion)", fontSize = 12.sp, color = GRAY)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Choice("Gemini (free)", pb == "gemini") { pb = "gemini" }
+                    Choice("Claude (paid)", pb == "claude") { pb = "claude" }
+                }
                 OutlinedTextField(
-                    value = b, onValueChange = { b = it }, label = { Text("AI B model (second opinion)") },
+                    value = mb, onValueChange = { mb = it }, label = { Text("AI B model name") },
                     singleLine = true, modifier = Modifier.fillMaxWidth(),
                 )
-                SwitchRow("Search the web for the latest technology (suggestions)", web) { web = it }
+                SwitchRow("Search the web for the latest technology (Claude only)", web) { web = it }
                 Text(
-                    "The key stays on this phone. Each run uses your Anthropic account and costs money, so set a spending limit there.",
+                    "Keys stay on this phone. Free Gemini has daily and per-minute limits, and Google may use free-tier prompts to improve its products. " +
+                        "Only your public code is sent. If a model name is rejected, check AI Studio for the current free model names. " +
+                        "Claude keys cost money per use.",
                     fontSize = 10.sp, color = GRAY,
                 )
-                Button(onClick = { onSave(AiConfig(key.trim(), a.trim(), b.trim(), web)); open = false }) { Text("Save") }
+                Button(onClick = {
+                    onSave(
+                        AiConfig(
+                            claudeKey = ck.trim(), geminiKey = gk.trim(), providerA = pa, modelA = ma.trim(),
+                            providerB = pb, modelB = mb.trim(), webSearch = web,
+                        ),
+                    )
+                    open = false
+                }) { Text("Save") }
             }
         }
     }
@@ -2156,7 +2274,7 @@ private fun FixPreview(p: FixPlan) {
         }
         Text(
             if (p.allOk) "This fix matches the code exactly. Tick the finding and approve to save the corrected file."
-            else "This fix does not match the code exactly, so it cannot be saved here. Send it to Claude instead.",
+            else "This fix does not match the code exactly, so it cannot be saved here. Send it to an AI app instead.",
             fontSize = 11.sp, color = GRAY, modifier = Modifier.padding(top = 6.dp),
         )
     }

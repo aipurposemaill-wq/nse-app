@@ -96,13 +96,18 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private var aiSources: Map<String, String> = emptyMap()
 
     private fun loadAiConfig() = AiConfig(
-        apiKey = aiPrefs.getString("key", "") ?: "",
-        modelA = aiPrefs.getString("a", "claude-sonnet-5-6") ?: "claude-sonnet-5-6",
-        modelB = aiPrefs.getString("b", "claude-opus-5-6") ?: "claude-opus-5-6",
+        claudeKey = aiPrefs.getString("claudeKey", "") ?: "",
+        geminiKey = aiPrefs.getString("geminiKey", "") ?: "",
+        providerA = aiPrefs.getString("provA", "gemini") ?: "gemini",
+        modelA = aiPrefs.getString("modelA", "gemini-3.5-flash") ?: "gemini-3.5-flash",
+        providerB = aiPrefs.getString("provB", "gemini") ?: "gemini",
+        modelB = aiPrefs.getString("modelB", "gemini-3.8-flash") ?: "gemini-3.8-flash",
         webSearch = aiPrefs.getBoolean("web", true),
     )
 
-    private val _ai = MutableStateFlow(AiUi(config = loadAiConfig()))
+    private val _ai = MutableStateFlow(AiUi(config = loadAiConfig(), hasPin = aiPrefs.contains("pinHash")))
+    private var pinFails = 0
+    private var pinBlockedUntil = 0L
     val ai: StateFlow<AiUi> = _ai.asStateFlow()
     private val _screener = MutableStateFlow(ScreenerUi())
     val screener: StateFlow<ScreenerUi> = _screener.asStateFlow()
@@ -364,16 +369,64 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun aiSaveConfig(c: AiConfig) {
-        aiPrefs.edit().putString("key", c.apiKey.trim()).putString("a", c.modelA.trim()).putString("b", c.modelB.trim())
-            .putBoolean("web", c.webSearch).apply()
-        _ai.update { it.copy(config = c.copy(apiKey = c.apiKey.trim()), error = null) }
+    private fun hashPin(salt: String, pin: String): String {
+        val md = java.security.MessageDigest.getInstance("SHA-256")
+        return md.digest((salt + ":" + pin).toByteArray()).joinToString("") { "%02x".format(it) }
     }
 
-    private fun aiRun(label: String, block: suspend () -> Unit) {
+    fun adminSetPin(pin: String, again: String) {
+        if (pin.length !in 4..8 || !pin.all { it.isDigit() }) {
+            _ai.update { it.copy(pinMsg = "Use 4 to 8 digits.") }
+            return
+        }
+        if (pin != again) {
+            _ai.update { it.copy(pinMsg = "The two PINs do not match.") }
+            return
+        }
+        val salt = ByteArray(16).also { java.security.SecureRandom().nextBytes(it) }
+        val saltText = android.util.Base64.encodeToString(salt, android.util.Base64.NO_WRAP)
+        aiPrefs.edit().putString("pinSalt", saltText).putString("pinHash", hashPin(saltText, pin)).apply()
+        _ai.update { it.copy(hasPin = true, unlocked = true, pinMsg = null) }
+    }
+
+    fun adminUnlock(pin: String) {
+        val now = System.currentTimeMillis()
+        if (now < pinBlockedUntil) {
+            _ai.update { it.copy(pinMsg = "Too many wrong tries. Wait " + ((pinBlockedUntil - now) / 1000 + 1) + " seconds.") }
+            return
+        }
+        val salt = aiPrefs.getString("pinSalt", "") ?: ""
+        if (hashPin(salt, pin) == aiPrefs.getString("pinHash", "")) {
+            pinFails = 0
+            _ai.update { it.copy(unlocked = true, pinMsg = null) }
+        } else {
+            pinFails++
+            if (pinFails >= 5) {
+                pinFails = 0
+                pinBlockedUntil = now + 60_000L
+            }
+            _ai.update { it.copy(pinMsg = "Wrong PIN.") }
+        }
+    }
+
+    fun adminLock() {
+        _ai.update { it.copy(unlocked = false, pinMsg = null) }
+    }
+
+    fun aiSaveConfig(c: AiConfig) {
+        aiPrefs.edit()
+            .putString("claudeKey", c.claudeKey.trim()).putString("geminiKey", c.geminiKey.trim())
+            .putString("provA", c.providerA).putString("modelA", c.modelA.trim())
+            .putString("provB", c.providerB).putString("modelB", c.modelB.trim())
+            .putBoolean("web", c.webSearch).apply()
+        _ai.update { it.copy(config = c.copy(claudeKey = c.claudeKey.trim(), geminiKey = c.geminiKey.trim()), error = null) }
+    }
+
+    private fun aiRun(label: String, needs: (AiConfig) -> String, block: suspend () -> Unit) {
         if (_ai.value.busy) return
-        if (_ai.value.config.apiKey.isBlank()) {
-            _ai.update { it.copy(error = "Enter and save your Anthropic API key first.") }
+        val cfg0 = _ai.value.config
+        if (keyOf(cfg0, needs(cfg0)).isBlank()) {
+            _ai.update { it.copy(error = "Save the API key for " + needs(cfg0) + " first (AI settings above).") }
             return
         }
         viewModelScope.launch {
@@ -390,17 +443,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun aiReview(scope: String) = aiRun("Reading the code from GitHub…") {
+    fun aiReview(scope: String) = aiRun("Reading the code from GitHub…", { it.providerA }) {
         val names = if (scope == "ALL") aiClient.files else listOf(scope)
         aiSources = aiClient.fetchSources(names)
         val cfg = _ai.value.config
         _ai.update { it.copy(status = "AI A (${cfg.modelA}) is reviewing ${aiSources.size} file(s). This can take a few minutes…") }
-        val reply = aiClient.call(cfg, cfg.modelA, REVIEW_SYSTEM, reviewPrompt(aiSources), false, 12000)
+        val reply = aiClient.call(cfg, cfg.providerA, cfg.modelA, REVIEW_SYSTEM, reviewPrompt(aiSources), false, 12000)
         val f = parseFindings(reply)
         _ai.update { it.copy(findings = f, verdicts = emptyMap(), missed = emptyList(), fixes = emptyMap(), scopeUsed = scope) }
     }
 
-    fun aiSecondOpinion() = aiRun("Reading the code from GitHub…") {
+    fun aiSecondOpinion() = aiRun("Reading the code from GitHub…", { it.providerB }) {
         val cur = _ai.value
         if (cur.findings.isEmpty()) error("Run step 1 first.")
         if (aiSources.isEmpty()) {
@@ -414,24 +467,24 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             )
         }
         _ai.update { it.copy(status = "AI B (${cur.config.modelB}) is checking AI A's findings. This can take a few minutes…") }
-        val reply = aiClient.call(cur.config, cur.config.modelB, SECOND_SYSTEM, secondPrompt(aiSources, arr.toString()), false, 12000)
+        val reply = aiClient.call(cur.config, cur.config.providerB, cur.config.modelB, SECOND_SYSTEM, secondPrompt(aiSources, arr.toString()), false, 12000)
         val r = parseSecond(reply)
         _ai.update { it.copy(verdicts = r.first, missed = r.second) }
     }
 
-    fun aiSuggest(scope: String) = aiRun("Reading the code from GitHub…") {
+    fun aiSuggest(scope: String) = aiRun("Reading the code from GitHub…", { it.providerA }) {
         val names = if (scope == "ALL") aiClient.files else listOf(scope)
         aiSources = aiClient.fetchSources(names)
         val cfg = _ai.value.config
         _ai.update { it.copy(status = "AI is thinking about improvements" + (if (cfg.webSearch) " and checking the web" else "") + "…") }
-        val reply = aiClient.call(cfg, cfg.modelA, SUGGEST_SYSTEM, suggestPrompt(aiSources), cfg.webSearch, 12000)
+        val reply = aiClient.call(cfg, cfg.providerA, cfg.modelA, SUGGEST_SYSTEM, suggestPrompt(aiSources), cfg.webSearch, 12000)
         _ai.update { it.copy(suggestions = parseSuggestions(reply), scopeUsed = scope) }
     }
 
     fun aiPrepareFix(id: String) {
         val cfg = _ai.value.config
-        if (cfg.apiKey.isBlank()) {
-            _ai.update { it.copy(error = "Enter and save your Anthropic API key first.") }
+        if (keyOf(cfg, cfg.providerA).isBlank()) {
+            _ai.update { it.copy(error = "Save the API key for " + cfg.providerA + " first (AI settings above).") }
             return
         }
         val f = (_ai.value.findings + _ai.value.missed).firstOrNull { it.id == id } ?: return
@@ -441,7 +494,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 if (!aiSources.containsKey(f.file)) aiSources = aiSources + aiClient.fetchSources(listOf(f.file))
                 val text = aiSources[f.file] ?: error("File ${f.file} was not found on GitHub")
-                val reply = aiClient.call(cfg, cfg.modelA, FIX_SYSTEM, fixPrompt(f, f.file, text), false, 8000)
+                val reply = aiClient.call(cfg, cfg.providerA, cfg.modelA, FIX_SYSTEM, fixPrompt(f, f.file, text), false, 8000)
                 val plan = parseFix(reply, aiSources)
                 _ai.update { it.copy(fixes = it.fixes + (id to plan)) }
             } catch (e: CancellationException) {
