@@ -374,6 +374,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         return md.digest((salt + ":" + pin).toByteArray()).joinToString("") { "%02x".format(it) }
     }
 
+    private fun aiStatus(s: String) {
+        _ai.update { it.copy(status = s) }
+    }
+
     fun adminSetPin(pin: String, again: String) {
         if (pin.length !in 4..8 || !pin.all { it.isDigit() }) {
             _ai.update { it.copy(pinMsg = "Use 4 to 8 digits.") }
@@ -448,7 +452,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         aiSources = aiClient.fetchSources(names)
         val cfg = _ai.value.config
         _ai.update { it.copy(status = "AI A (${cfg.modelA}) is reviewing ${aiSources.size} file(s). This can take a few minutes…") }
-        val reply = aiClient.call(cfg, cfg.providerA, cfg.modelA, REVIEW_SYSTEM, reviewPrompt(aiSources), false, 12000)
+        val reply = aiClient.call(
+            cfg, cfg.providerA, cfg.modelA, REVIEW_SYSTEM, reviewPrompt(aiSources), false, 12000,
+            if (cfg.providerB == cfg.providerA) cfg.modelB else null, { s -> aiStatus(s) },
+        )
         val f = parseFindings(reply)
         _ai.update { it.copy(findings = f, verdicts = emptyMap(), missed = emptyList(), fixes = emptyMap(), scopeUsed = scope) }
     }
@@ -467,7 +474,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             )
         }
         _ai.update { it.copy(status = "AI B (${cur.config.modelB}) is checking AI A's findings. This can take a few minutes…") }
-        val reply = aiClient.call(cur.config, cur.config.providerB, cur.config.modelB, SECOND_SYSTEM, secondPrompt(aiSources, arr.toString()), false, 12000)
+        val reply = aiClient.call(
+            cur.config, cur.config.providerB, cur.config.modelB, SECOND_SYSTEM, secondPrompt(aiSources, arr.toString()), false, 12000,
+            if (cur.config.providerA == cur.config.providerB) cur.config.modelA else null, { s -> aiStatus(s) },
+        )
         val r = parseSecond(reply)
         _ai.update { it.copy(verdicts = r.first, missed = r.second) }
     }
@@ -477,7 +487,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         aiSources = aiClient.fetchSources(names)
         val cfg = _ai.value.config
         _ai.update { it.copy(status = "AI is thinking about improvements" + (if (cfg.webSearch) " and checking the web" else "") + "…") }
-        val reply = aiClient.call(cfg, cfg.providerA, cfg.modelA, SUGGEST_SYSTEM, suggestPrompt(aiSources), cfg.webSearch, 12000)
+        val reply = aiClient.call(
+            cfg, cfg.providerA, cfg.modelA, SUGGEST_SYSTEM, suggestPrompt(aiSources), cfg.webSearch, 12000,
+            if (cfg.providerB == cfg.providerA) cfg.modelB else null, { s -> aiStatus(s) },
+        )
         _ai.update { it.copy(suggestions = parseSuggestions(reply), scopeUsed = scope) }
     }
 
@@ -494,7 +507,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 if (!aiSources.containsKey(f.file)) aiSources = aiSources + aiClient.fetchSources(listOf(f.file))
                 val text = aiSources[f.file] ?: error("File ${f.file} was not found on GitHub")
-                val reply = aiClient.call(cfg, cfg.providerA, cfg.modelA, FIX_SYSTEM, fixPrompt(f, f.file, text), false, 8000)
+                val reply = aiClient.call(
+                    cfg, cfg.providerA, cfg.modelA, FIX_SYSTEM, fixPrompt(f, f.file, text), false, 8000,
+                    if (cfg.providerB == cfg.providerA) cfg.modelB else null,
+                )
                 val plan = parseFix(reply, aiSources)
                 _ai.update { it.copy(fixes = it.fixes + (id to plan)) }
             } catch (e: CancellationException) {

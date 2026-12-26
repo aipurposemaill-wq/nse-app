@@ -1,6 +1,7 @@
 package com.nseoi.app
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -214,6 +215,11 @@ fun parseFix(text: String, sources: Map<String, String>): FixPlan {
     return FixPlan(j.optString("explanation", ""), edits, checks, ok)
 }
 
+/** The AI service said it is busy or the free limit was reached. Worth trying again. */
+class AiBusyException(message: String, val code: Int) : IOException(message)
+
+private fun isBusyCode(code: Int) = code == 429 || code == 500 || code == 502 || code == 503 || code == 504 || code == 529
+
 class AiClient {
     private val http = OkHttpClient.Builder()
         .connectTimeout(30, TimeUnit.SECONDS)
@@ -240,11 +246,37 @@ class AiClient {
         out
     }
 
+    /**
+     * Calls the AI. If the service is busy (503), over its limit (429) or briefly failing, waits and tries again,
+     * then tries the fallback model (if given) the same way.
+     */
     suspend fun call(
         cfg: AiConfig, provider: String, model: String, system: String, user: String, web: Boolean, maxTokens: Int = 12000,
-    ): String =
-        if (provider == "claude") callClaude(cfg, model, system, user, web, maxTokens)
-        else callGemini(cfg, model, system, user, maxTokens)
+        fallbackModel: String? = null, onStatus: (String) -> Unit = {},
+    ): String {
+        val models = listOfNotNull(model, fallbackModel?.takeIf { it.isNotBlank() && it != model })
+        val waits = listOf(0L, 5_000L, 15_000L, 30_000L)
+        var last: AiBusyException? = null
+        for ((mi, m) in models.withIndex()) {
+            for ((attempt, w) in waits.withIndex()) {
+                if (w > 0) {
+                    onStatus("$m is busy. Waiting " + (w / 1000) + " seconds, then trying again (try " + (attempt + 1) + " of " + waits.size + ")…")
+                    delay(w)
+                }
+                try {
+                    return if (provider == "claude") callClaude(cfg, m, system, user, web, maxTokens)
+                    else callGemini(cfg, m, system, user, maxTokens)
+                } catch (e: AiBusyException) {
+                    last = e
+                }
+            }
+            if (mi < models.size - 1) onStatus("$m stayed busy. Switching to " + models[mi + 1] + "…")
+        }
+        throw IOException(
+            "The AI is busy right now (HTTP " + (last?.code ?: 0) + "). The app tried " + waits.size + " times with " +
+                models.joinToString(" and ") + ". Please try again in a few minutes. " + (last?.message ?: ""),
+        )
+    }
 
     private suspend fun callGemini(cfg: AiConfig, model: String, system: String, user: String, maxTokens: Int): String =
         withContext(Dispatchers.IO) {
@@ -269,8 +301,10 @@ class AiClient {
                     } catch (e: Exception) {
                         null
                     }
-                    val hint = if (r.code == 429) " The free limit was reached. Wait a minute and try again, or check one file at a time." else ""
-                    throw IOException("AI request failed (HTTP " + r.code + "): " + (msg ?: text.take(200)) + "." + hint)
+                    val hint = if (r.code == 429) " The free limit was reached. Check one file at a time to use less of it." else ""
+                    val full = "AI request failed (HTTP " + r.code + "): " + (msg ?: text.take(200)) + "." + hint
+                    if (isBusyCode(r.code)) throw AiBusyException(full, r.code)
+                    throw IOException(full)
                 }
                 val parts = JSONObject(text).optJSONArray("candidates")?.optJSONObject(0)?.optJSONObject("content")?.optJSONArray("parts")
                     ?: throw IOException("Gemini returned no answer (it may have blocked the request)")
@@ -311,7 +345,9 @@ class AiClient {
                     } catch (e: Exception) {
                         null
                     }
-                    throw IOException("AI request failed (HTTP ${r.code}): ${msg ?: text.take(200)}")
+                    val full = "AI request failed (HTTP " + r.code + "): " + (msg ?: text.take(200))
+                    if (isBusyCode(r.code)) throw AiBusyException(full, r.code)
+                    throw IOException(full)
                 }
                 val blocks = JSONObject(text).optJSONArray("content") ?: throw IOException("The AI reply had no content")
                 val sb = StringBuilder()
