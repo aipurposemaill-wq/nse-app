@@ -68,6 +68,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -223,7 +224,7 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
 
     Column(Modifier.fillMaxSize()) {
         Text(
-            "📈 NSE Option Chain Analytics  v4.4", fontSize = 18.sp, fontWeight = FontWeight.Bold,
+            "📈 NSE Option Chain Analytics  v4.5", fontSize = 18.sp, fontWeight = FontWeight.Bold,
             modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 6.dp),
         )
         ScrollableTabRow(selectedTabIndex = tab, edgePadding = 8.dp) {
@@ -437,6 +438,7 @@ private fun StrikeTable(r: Analysis) {
 @Composable
 private fun CardView(r: Analysis, indices: List<IndexRow>) {
     var details by rememberSaveable(r.key) { mutableStateOf(false) }
+    var heat by rememberSaveable(r.key) { mutableStateOf(false) }
     val s = r.stats
     val mcx = r.spec.market == "MCX"
     fun o(v: Double) = if (mcx) String.format(Locale.US, "%,.0f", v) else lakh(v)
@@ -475,6 +477,10 @@ private fun CardView(r: Analysis, indices: List<IndexRow>) {
                 "Resistances: " + (r.resistances.mapIndexed { i, p -> "R${i + 1} ${f0(p.first)}" }.joinToString(", ").ifEmpty { "—" }),
                 fontSize = 13.sp,
             )
+            OutlinedButton(onClick = { heat = !heat }, modifier = Modifier.padding(top = 8.dp)) {
+                Text(if (heat) "Hide OI heatmap" else "Show OI heatmap and PCR gauge")
+            }
+            if (heat) OiHeatmap(r)
             OutlinedButton(onClick = { details = !details }, modifier = Modifier.padding(top = 8.dp)) {
                 Text(if (details) "Hide details" else "Show details (top 3 lists, strike table)")
             }
@@ -2302,5 +2308,109 @@ private fun SuggestionCard(sg: Suggestion, checked: Boolean, onCheck: () -> Unit
                 Text("Technology: ${sg.technology}", fontSize = 11.sp, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 4.dp))
             }
         }
+    }
+}
+
+
+// ------------------------------------------------------ OI heatmap and PCR gauge
+private const val HEAT_PCR_BEAR = 0.80
+private const val HEAT_PCR_BULL = 1.10
+
+@Composable
+private fun PcrGauge(pcr: Double?) {
+    Column {
+        Text(
+            if (pcr == null) "PCR: n/a"
+            else "PCR " + String.format(Locale.US, "%.2f", pcr) + "  ·  " + when {
+                pcr < HEAT_PCR_BEAR -> "more calls than puts (bearish tilt)"
+                pcr > HEAT_PCR_BULL -> "more puts than calls (bullish tilt)"
+                else -> "balanced (neutral)"
+            },
+            fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 6.dp),
+        )
+        Canvas(Modifier.fillMaxWidth().padding(top = 6.dp).height(22.dp)) {
+            val w = size.width
+            val h = size.height * 0.55f
+            fun x(v: Double): Float = (minOf(v, 2.0) / 2.0 * w).toFloat()
+            drawRect(Color(0x55DC2626), Offset(0f, 0f), Size(x(HEAT_PCR_BEAR), h))
+            drawRect(Color(0x55F59E0B), Offset(x(HEAT_PCR_BEAR), 0f), Size(x(HEAT_PCR_BULL) - x(HEAT_PCR_BEAR), h))
+            drawRect(Color(0x5516A34A), Offset(x(HEAT_PCR_BULL), 0f), Size(w - x(HEAT_PCR_BULL), h))
+            if (pcr != null) {
+                drawRect(Color(0xFF6B7280), Offset(x(pcr) - 2.dp.toPx(), 0f), Size(4.dp.toPx(), size.height))
+            }
+        }
+        Text("0            0.8            1.1            2.0+", fontSize = 9.sp, color = GRAY)
+    }
+}
+
+/** Put OI (green, left) against call OI (red, right) for the strikes around the current price. */
+@Composable
+private fun OiHeatmap(r: Analysis) {
+    val rows = r.snapshot.rows.sortedBy { it.strike }
+    if (rows.size < 3) return
+    val mcx = r.spec.market == "MCX"
+    val atm = rows.indices.minByOrNull { kotlin.math.abs(rows[it].strike - r.spot) } ?: return
+    val win = rows.subList(maxOf(0, atm - 8), minOf(rows.size, atm + 9))
+    val maxOi = win.maxOf { maxOf(it.ce?.oi ?: 0.0, it.pe?.oi ?: 0.0) }.coerceAtLeast(1.0)
+    val maxAdd = win.maxOf { maxOf(it.ce?.chgOi ?: 0.0, it.pe?.chgOi ?: 0.0) }.coerceAtLeast(1.0)
+    val topCe = win.maxByOrNull { it.ce?.oi ?: 0.0 }?.strike
+    val topPe = win.maxByOrNull { it.pe?.oi ?: 0.0 }?.strike
+    val spotStrike = rows[atm].strike
+    val textColor = MaterialTheme.colorScheme.onSurface.toArgb()
+    val rowH = 22.dp
+    Column(Modifier.padding(top = 8.dp)) {
+        Text("OI heatmap around the current price", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+        Text(
+            "Left, green: put OI (support). Right, red: call OI (resistance). A strong colour means OI was added today; " +
+                "a faint colour means it was reduced or unchanged. S and R mark the strongest levels.",
+            fontSize = 10.sp, color = GRAY,
+        )
+        PcrGauge(r.stats.pcr)
+        Spacer(Modifier.height(8.dp))
+        Canvas(Modifier.fillMaxWidth().height(rowH * win.size)) {
+            val rh = rowH.toPx()
+            val w = size.width
+            val mid = w / 2
+            val labelW = 76.dp.toPx()
+            val half = mid - labelW / 2
+            val pad = 3.dp.toPx()
+            val normal = Paint().apply {
+                color = textColor
+                textSize = 10.sp.toPx()
+                textAlign = Paint.Align.CENTER
+                isAntiAlias = true
+            }
+            val bold = Paint(normal).apply { typeface = android.graphics.Typeface.DEFAULT_BOLD }
+            win.forEachIndexed { i, row ->
+                val top = i * rh
+                if (row.strike == spotStrike) drawRect(Color(0x22808080), Offset(0f, top), Size(w, rh))
+                val peOi = row.pe?.oi ?: 0.0
+                val ceOi = row.ce?.oi ?: 0.0
+                val peLen = (peOi / maxOi * half).toFloat()
+                val ceLen = (ceOi / maxOi * half).toFloat()
+                val peHeat = ((row.pe?.chgOi ?: 0.0).coerceAtLeast(0.0) / maxAdd).toFloat().coerceIn(0f, 1f)
+                val ceHeat = ((row.ce?.chgOi ?: 0.0).coerceAtLeast(0.0) / maxAdd).toFloat().coerceIn(0f, 1f)
+                drawRect(
+                    Color(0xFF16A34A).copy(alpha = 0.25f + 0.75f * peHeat),
+                    Offset(mid - labelW / 2 - peLen, top + pad), Size(peLen, rh - 2 * pad),
+                )
+                drawRect(
+                    Color(0xFFDC2626).copy(alpha = 0.25f + 0.75f * ceHeat),
+                    Offset(mid + labelW / 2, top + pad), Size(ceLen, rh - 2 * pad),
+                )
+            }
+            drawIntoCanvas { c ->
+                val cv = c.nativeCanvas
+                win.forEachIndexed { i, row ->
+                    val txt = (if (row.strike == topPe) "S " else "") + f0(row.strike) + (if (row.strike == topCe) " R" else "")
+                    cv.drawText(txt, mid, i * rh + rh / 2 + 4.dp.toPx(), if (row.strike == spotStrike) bold else normal)
+                }
+            }
+        }
+        Text(
+            "Longest bar = " + (if (mcx) fmtInt(maxOi) else lakh(maxOi)) + (if (mcx) " lots" else "") +
+                ".  Highlighted row = strike nearest the current price.",
+            fontSize = 10.sp, color = GRAY,
+        )
     }
 }
