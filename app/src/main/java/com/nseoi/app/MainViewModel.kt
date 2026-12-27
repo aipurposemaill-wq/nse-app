@@ -95,6 +95,18 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val aiClient = AiClient()
     private var aiSources: Map<String, String> = emptyMap()
 
+    private val drvPrefs = app.getSharedPreferences("drivers", android.content.Context.MODE_PRIVATE)
+    private val floatCache = java.util.concurrent.ConcurrentHashMap<String, Double>().also { m ->
+        try {
+            val o = org.json.JSONObject(drvPrefs.getString("float", "{}") ?: "{}")
+            o.keys().forEach { k -> m[k] = o.optDouble(k) }
+        } catch (e: Exception) {
+            // start empty
+        }
+    }
+    private val _drivers = MutableStateFlow(DriversUi())
+    val drivers: StateFlow<DriversUi> = _drivers.asStateFlow()
+
     private fun loadAiConfig() = AiConfig(
         claudeKey = aiPrefs.getString("claudeKey", "") ?: "",
         geminiKey = aiPrefs.getString("geminiKey", "") ?: "",
@@ -372,6 +384,73 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private fun hashPin(salt: String, pin: String): String {
         val md = java.security.MessageDigest.getInstance("SHA-256")
         return md.digest((salt + ":" + pin).toByteArray()).joinToString("") { "%02x".format(it) }
+    }
+
+    /** Top 5 companies by weight in Nifty 50 and Bank Nifty, with what each added to today's index move. */
+    fun loadDrivers() {
+        if (_drivers.value.busy) return
+        viewModelScope.launch {
+            _drivers.update { it.copy(busy = true, error = null, done = 0, total = 0) }
+            try {
+                val niftySyms = client.getIndexConstituents("ind_nifty50list.csv")
+                val bankSyms = client.getIndexConstituents("ind_niftybanklist.csv")
+                val all = (niftySyms + bankSyms).distinct()
+                _drivers.update { it.copy(total = all.size) }
+                val quotes = java.util.concurrent.ConcurrentHashMap<String, ConstStock>()
+                val sem = Semaphore(4)
+                val cnt = AtomicInteger(0)
+                coroutineScope {
+                    for (sym in all) {
+                        launch {
+                            sem.withPermit {
+                                val q = try {
+                                    yahoo.dayChange(sym)
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    ConstStock(sym, null, null, null, e.message)
+                                }
+                                quotes[sym] = q
+                                if (floatCache[sym] == null) {
+                                    val f = try {
+                                        yahoo.floatShares(sym)
+                                    } catch (e: CancellationException) {
+                                        throw e
+                                    } catch (e: Exception) {
+                                        null
+                                    }
+                                    if (f != null && f > 0.0) floatCache[sym] = f
+                                }
+                                val n = cnt.incrementAndGet()
+                                _drivers.update { it.copy(done = n) }
+                            }
+                        }
+                    }
+                }
+                drvPrefs.edit().putString("float", org.json.JSONObject(HashMap(floatCache)).toString()).apply()
+                val rows = _sectors.value.all
+                val n50 = rows.firstOrNull { it.name.equals("NIFTY 50", ignoreCase = true) }
+                val bk = rows.firstOrNull { it.name.equals("NIFTY BANK", ignoreCase = true) }
+                val floats = HashMap<String, Double>(floatCache)
+                val a = computeDrivers(
+                    "NIFTY 50", niftySyms.mapNotNull { quotes[it] }, floats,
+                    n50?.prevClose?.takeIf { it > 0.0 }, n50?.change, niftySyms.size,
+                )
+                val b = computeDrivers(
+                    "BANK NIFTY", bankSyms.mapNotNull { quotes[it] }, floats,
+                    bk?.prevClose?.takeIf { it > 0.0 }, bk?.change, bankSyms.size,
+                )
+                if (a == null && b == null) error("Could not read enough prices or share counts from Yahoo. Try again in a few minutes.")
+                val ts = ZonedDateTime.now(IST).format(DateTimeFormatter.ofPattern("dd-MMM HH:mm", Locale.ENGLISH))
+                _drivers.update { it.copy(nifty = a, bank = b, asOn = ts + " IST") }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _drivers.update { it.copy(error = e.message ?: e.toString()) }
+            } finally {
+                _drivers.update { it.copy(busy = false) }
+            }
+        }
     }
 
     private fun aiStatus(s: String) {

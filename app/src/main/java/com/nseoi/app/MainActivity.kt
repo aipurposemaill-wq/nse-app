@@ -219,12 +219,13 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
     val mcxList by vm.mcxList.collectAsState()
     val scr by vm.screener.collectAsState()
     val aiUi by vm.ai.collectAsState()
+    val drivers by vm.drivers.collectAsState()
     var market by rememberSaveable { mutableStateOf(if (isMarketOpen()) "NSE" else if (isMcxOpen()) "MCX" else "NSE") }
     var tab by rememberSaveable { mutableIntStateOf(0) }
 
     Column(Modifier.fillMaxSize()) {
         Text(
-            "📈 NSE Option Chain Analytics  v4.5", fontSize = 18.sp, fontWeight = FontWeight.Bold,
+            "📈 NSE Option Chain Analytics  v4.6", fontSize = 18.sp, fontWeight = FontWeight.Bold,
             modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 6.dp),
         )
         ScrollableTabRow(selectedTabIndex = tab, edgePadding = 8.dp) {
@@ -234,7 +235,7 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
         }
         when (tab) {
             0 -> DashboardScreen(st, vm::refreshNow, vm::setInstruments, market, { market = it }, mcxList, vm::loadMcxList, sec.all)
-            1 -> IntradayScreen(st, sec.all)
+            1 -> IntradayScreen(st, sec.all, drivers, vm::loadDrivers)
             2 -> SectorsScreen(sec, scr.oi, vm::refreshSectorsNow, vm::pickIndex)
             3 -> ScreenerScreen(scr, vm::scanStocks, vm::setCriteria, vm::loadPcr, vm::loadNews)
             4 -> AiScreen(
@@ -498,15 +499,18 @@ private fun CardView(r: Analysis, indices: List<IndexRow>) {
 
 // ------------------------------------------------------------ intraday
 @Composable
-fun IntradayScreen(st: UiState, idx: List<IndexRow>) {
-    if (st.results.isEmpty()) {
-        Text("No analysis yet. Select instruments on the Dashboard and tap Refresh.", Modifier.padding(16.dp))
-        return
-    }
+fun IntradayScreen(st: UiState, idx: List<IndexRow>, drv: DriversUi, onDrivers: () -> Unit) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp)) {
-        st.results.forEach { r ->
-            IntradaySection(r, idx)
-            Spacer(Modifier.height(28.dp))
+        DriversCard(drv, onDrivers)
+        Spacer(Modifier.height(16.dp))
+        if (st.results.isEmpty()) {
+            Text("No analysis yet. Select instruments on the Dashboard and tap Refresh.", fontSize = 13.sp)
+            Spacer(Modifier.height(16.dp))
+        } else {
+            st.results.forEach { r ->
+                IntradaySection(r, idx)
+                Spacer(Modifier.height(28.dp))
+            }
         }
         Text("Not financial advice. For educational use only.", fontSize = 11.sp, color = GRAY)
     }
@@ -2412,5 +2416,96 @@ private fun OiHeatmap(r: Analysis) {
                 ".  Highlighted row = strike nearest the current price.",
             fontSize = 10.sp, color = GRAY,
         )
+    }
+}
+
+
+// ------------------------------------------------------ what is driving the index
+@Composable
+private fun DriversCard(d: DriversUi, onLoad: () -> Unit) {
+    Card(
+        Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+    ) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("What is driving the index today", fontWeight = FontWeight.SemiBold)
+                    Text(
+                        "Top 5 companies by weight in Nifty 50 and Bank Nifty, with their move today and the index points each one added or took away.",
+                        fontSize = 10.sp, color = GRAY,
+                    )
+                }
+                Button(onClick = onLoad, enabled = !d.busy) {
+                    Text(if (d.busy) "Loading…" else if (d.nifty == null && d.bank == null) "Load" else "Refresh")
+                }
+            }
+            if (d.busy) {
+                LinearProgressIndicator(Modifier.fillMaxWidth())
+                Text("Reading prices ${d.done} of ${d.total}. The first load also reads share counts, so it takes longer.", fontSize = 11.sp, color = GRAY)
+            }
+            if (d.error != null) Text("Unavailable: ${d.error}", fontSize = 12.sp, color = RED)
+            d.nifty?.let { DriversTable(it) }
+            d.bank?.let { DriversTable(it) }
+            if (d.asOn.isNotEmpty()) Text("As on ${d.asOn}", fontSize = 10.sp, color = GRAY)
+            Text(
+                "Weights are estimated from price times free-float shares (Yahoo), so they can differ a little from NSE's official monthly weights. " +
+                    "Points = the company's weight at yesterday's close times its % move times yesterday's index level. " +
+                    "The check line compares all stocks' points with the real index move.",
+                fontSize = 10.sp, color = GRAY,
+            )
+        }
+    }
+}
+
+@Composable
+private fun DriversTable(ix: IndexDrivers) {
+    val move = ix.indexChange
+    val w = listOf(1.8f, 1.1f, 1.1f, 1.2f)
+    Column(Modifier.padding(top = 8.dp)) {
+        Text(
+            buildAnnotatedString {
+                append(ix.name + "   ")
+                if (move != null) {
+                    withStyle(SpanStyle(color = arrowColor(move), fontSize = 12.sp)) {
+                        append(arrow(move) + " " + String.format(Locale.US, "%+.1f", move) + " pts today")
+                    }
+                }
+            },
+            fontWeight = FontWeight.SemiBold,
+        )
+        ColoredRow(
+            listOf("COMPANY", "WEIGHT %", "MOVE %", "POINTS"),
+            List(4) { Color.Unspecified }, w, true, Color(0x22808080),
+        )
+        ix.top.forEach { d ->
+            val pts = d.points
+            ColoredRow(
+                listOf(
+                    d.symbol,
+                    String.format(Locale.US, "%.2f", d.weight),
+                    arrow(d.pct) + " " + String.format(Locale.US, "%+.2f", d.pct),
+                    if (pts == null) "-" else String.format(Locale.US, "%+.1f", pts),
+                ),
+                listOf(Color.Unspecified, Color.Unspecified, arrowColor(d.pct), if (pts == null) GRAY else arrowColor(pts)),
+                w,
+            )
+        }
+        var line = "Top 5 = " + String.format(Locale.US, "%.1f", ix.top.sumOf { it.weight }) + "% of the index."
+        val tp = ix.topPoints
+        if (tp != null) line += " Together they moved it " + String.format(Locale.US, "%+.1f", tp) + " pts."
+        val ap = ix.allPoints
+        if (ap != null && move != null && move != 0.0) {
+            line += " Check: all stocks add up to " + String.format(Locale.US, "%+.1f", ap) + " pts, " +
+                String.format(Locale.US, "%.0f", ap / move * 100) + "% of the real move."
+        }
+        Text(line, fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp))
+        if (ix.used < ix.total) {
+            Text(
+                "Only ${ix.used} of ${ix.total} stocks had data, so these weights may be off.",
+                fontSize = 10.sp, color = AMBER,
+            )
+        }
     }
 }

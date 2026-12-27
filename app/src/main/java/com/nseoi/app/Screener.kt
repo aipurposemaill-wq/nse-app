@@ -493,6 +493,30 @@ class YahooClient {
         return analyzeIntraday(bars)
     }
 
+    /** Free-float share count from Yahoo, used to estimate index weights. Null if unavailable. */
+    suspend fun floatShares(symbol: String): Double? {
+        val y = symbol.replace("&", "%26") + ".NS"
+        var cr = ensureCrumb() ?: return null
+        for (attempt in 0..1) {
+            val url = "https://query1.finance.yahoo.com/v10/finance/quoteSummary/$y?modules=defaultKeyStatistics&crumb=" +
+                URLEncoder.encode(cr, "UTF-8")
+            val r = io { get(url) }
+            if (r.first == 401 || r.first == 403) {
+                cr = ensureCrumb(true) ?: return null
+                continue
+            }
+            if (r.first != 200) return null
+            val ks = try {
+                JSONObject(r.second).optJSONObject("quoteSummary")?.optJSONArray("result")?.optJSONObject(0)
+                    ?.optJSONObject("defaultKeyStatistics")
+            } catch (e: Exception) {
+                null
+            } ?: return null
+            return raw(ks, "floatShares") ?: raw(ks, "sharesOutstanding") ?: raw(ks, "impliedSharesOutstanding")
+        }
+        return null
+    }
+
     /** Today's price and change for one stock (one light request). */
     suspend fun dayChange(symbol: String): ConstStock {
         val y = symbol.replace("&", "%26") + ".NS"
@@ -849,3 +873,58 @@ val INDEX_FILES = listOf(
     "NIFTY MEDIA" to "ind_niftymedialist.csv",
     "NIFTY CONSUMER DURABLES" to "ind_niftyconsumerdurableslist.csv",
 )
+
+
+// ------------------------------------------------------------ index drivers
+data class Driver(val symbol: String, val weight: Double, val pct: Double, val points: Double?, val price: Double)
+
+data class IndexDrivers(
+    val name: String,
+    val top: List<Driver>,
+    val indexChange: Double?,
+    val topPoints: Double?,
+    val allPoints: Double?,
+    val used: Int,
+    val total: Int,
+)
+
+data class DriversUi(
+    val busy: Boolean = false,
+    val done: Int = 0,
+    val total: Int = 0,
+    val error: String? = null,
+    val nifty: IndexDrivers? = null,
+    val bank: IndexDrivers? = null,
+    val asOn: String = "",
+)
+
+/**
+ * Estimates each company's weight (price x free-float shares) and what it added to the index today
+ * (weight at yesterday's close x the stock's % move x yesterday's index level).
+ */
+fun computeDrivers(
+    name: String, quotes: List<ConstStock>, floats: Map<String, Double>,
+    indexPrev: Double?, indexChange: Double?, total: Int,
+): IndexDrivers? {
+    val rows = quotes.filter { it.price != null && it.chg != null && (floats[it.symbol] ?: 0.0) > 0.0 }
+    if (rows.size < 3) return null
+    val capNow = rows.map { (it.price ?: 0.0) * (floats[it.symbol] ?: 0.0) }
+    val capPrev = rows.map { ((it.price ?: 0.0) - (it.chg ?: 0.0)) * (floats[it.symbol] ?: 0.0) }
+    val sumNow = capNow.sum()
+    val sumPrev = capPrev.sum()
+    if (sumNow <= 0.0 || sumPrev <= 0.0) return null
+    val drivers = rows.indices.map { i ->
+        val q = rows[i]
+        val price = q.price ?: 0.0
+        val chg = q.chg ?: 0.0
+        val prevPrice = price - chg
+        val pct = if (prevPrice != 0.0) chg / prevPrice * 100 else 0.0
+        val wPrev = capPrev[i] / sumPrev
+        val pts = if (indexPrev == null) null else wPrev * pct / 100 * indexPrev
+        Driver(q.symbol, capNow[i] / sumNow * 100, pct, pts, price)
+    }
+    val top = drivers.sortedByDescending { it.weight }.take(5)
+    val topPts = if (indexPrev == null) null else top.sumOf { it.points ?: 0.0 }
+    val allPts = if (indexPrev == null) null else drivers.sumOf { it.points ?: 0.0 }
+    return IndexDrivers(name, top, indexChange, topPts, allPts, rows.size, total)
+}
