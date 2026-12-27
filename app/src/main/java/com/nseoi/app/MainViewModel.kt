@@ -427,7 +427,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         }
                     }
                 }
-                drvPrefs.edit().putString("float", org.json.JSONObject(HashMap(floatCache)).toString()).apply()
+                val saved = org.json.JSONObject()
+                floatCache.forEach { (k, v) -> saved.put(k, v) }
+                drvPrefs.edit().putString("float", saved.toString()).apply()
                 val rows = _sectors.value.all
                 val n50 = rows.firstOrNull { it.name.equals("NIFTY 50", ignoreCase = true) }
                 val bk = rows.firstOrNull { it.name.equals("NIFTY BANK", ignoreCase = true) }
