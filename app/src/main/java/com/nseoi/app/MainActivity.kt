@@ -225,7 +225,7 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
 
     Column(Modifier.fillMaxSize()) {
         Text(
-            "📈 NSE Option Chain Analytics  v4.6", fontSize = 18.sp, fontWeight = FontWeight.Bold,
+            "📈 NSE Option Chain Analytics  v4.7", fontSize = 18.sp, fontWeight = FontWeight.Bold,
             modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 6.dp),
         )
         ScrollableTabRow(selectedTabIndex = tab, edgePadding = 8.dp) {
@@ -980,7 +980,7 @@ private fun SectoralChartCard(rows: List<IndexRow>, error: String?) {
 @Composable
 private fun SectorBarChart(rows: List<IndexRow>, usePct: Boolean) {
     val sorted = rows.sortedByDescending { if (usePct) it.pct else it.change }
-    val values = sorted.map { if (usePct) it.pct else it.change }
+    val values = sorted.map { v -> (if (usePct) v.pct else v.change).let { if (it.isFinite()) it else 0.0 } }
     val names = sorted.map { it.name.removePrefix("NIFTY ").removeSuffix(" INDEX").trim().take(13) + " (" + String.format(Locale.US, "%,.0f", it.last) + ")" }
     val ups = sorted.map { idxUp(it) }
     Canvas(Modifier.fillMaxWidth().height(300.dp)) {
@@ -2321,7 +2321,8 @@ private const val HEAT_PCR_BEAR = 0.80
 private const val HEAT_PCR_BULL = 1.10
 
 @Composable
-private fun PcrGauge(pcr: Double?) {
+private fun PcrGauge(rawPcr: Double?) {
+    val pcr = rawPcr?.takeIf { it.isFinite() }
     Column {
         Text(
             if (pcr == null) "PCR: n/a"
@@ -2335,7 +2336,7 @@ private fun PcrGauge(pcr: Double?) {
         Canvas(Modifier.fillMaxWidth().padding(top = 6.dp).height(22.dp)) {
             val w = size.width
             val h = size.height * 0.55f
-            fun x(v: Double): Float = (minOf(v, 2.0) / 2.0 * w).toFloat()
+            fun x(v: Double): Float = (minOf(maxOf(v, 0.0), 2.0) / 2.0 * w).toFloat()
             drawRect(Color(0x55DC2626), Offset(0f, 0f), Size(x(HEAT_PCR_BEAR), h))
             drawRect(Color(0x55F59E0B), Offset(x(HEAT_PCR_BEAR), 0f), Size(x(HEAT_PCR_BULL) - x(HEAT_PCR_BEAR), h))
             drawRect(Color(0x5516A34A), Offset(x(HEAT_PCR_BULL), 0f), Size(w - x(HEAT_PCR_BULL), h))
@@ -2353,12 +2354,13 @@ private fun OiHeatmap(r: Analysis) {
     val rows = r.snapshot.rows.sortedBy { it.strike }
     if (rows.size < 3) return
     val mcx = r.spec.market == "MCX"
+    if (!r.spot.isFinite()) return
     val atm = rows.indices.minByOrNull { kotlin.math.abs(rows[it].strike - r.spot) } ?: return
     val win = rows.subList(maxOf(0, atm - 8), minOf(rows.size, atm + 9))
-    val maxOi = win.maxOf { maxOf(it.ce?.oi ?: 0.0, it.pe?.oi ?: 0.0) }.coerceAtLeast(1.0)
-    val maxAdd = win.maxOf { maxOf(it.ce?.chgOi ?: 0.0, it.pe?.chgOi ?: 0.0) }.coerceAtLeast(1.0)
-    val topCe = win.maxByOrNull { it.ce?.oi ?: 0.0 }?.strike
-    val topPe = win.maxByOrNull { it.pe?.oi ?: 0.0 }?.strike
+    val maxOi = win.maxOf { maxOf(it.ce?.oi.fin(), it.pe?.oi.fin()) }.coerceAtLeast(1.0)
+    val maxAdd = win.maxOf { maxOf(it.ce?.chgOi.fin(), it.pe?.chgOi.fin()) }.coerceAtLeast(1.0)
+    val topCe = win.maxByOrNull { it.ce?.oi.fin() }?.strike
+    val topPe = win.maxByOrNull { it.pe?.oi.fin() }?.strike
     val spotStrike = rows[atm].strike
     val textColor = MaterialTheme.colorScheme.onSurface.toArgb()
     val rowH = 22.dp
@@ -2388,12 +2390,12 @@ private fun OiHeatmap(r: Analysis) {
             win.forEachIndexed { i, row ->
                 val top = i * rh
                 if (row.strike == spotStrike) drawRect(Color(0x22808080), Offset(0f, top), Size(w, rh))
-                val peOi = row.pe?.oi ?: 0.0
-                val ceOi = row.ce?.oi ?: 0.0
+                val peOi = row.pe?.oi.fin()
+                val ceOi = row.ce?.oi.fin()
                 val peLen = (peOi / maxOi * half).toFloat()
                 val ceLen = (ceOi / maxOi * half).toFloat()
-                val peHeat = ((row.pe?.chgOi ?: 0.0).coerceAtLeast(0.0) / maxAdd).toFloat().coerceIn(0f, 1f)
-                val ceHeat = ((row.ce?.chgOi ?: 0.0).coerceAtLeast(0.0) / maxAdd).toFloat().coerceIn(0f, 1f)
+                val peHeat = (row.pe?.chgOi.fin().coerceAtLeast(0.0) / maxAdd).toFloat().coerceIn(0f, 1f)
+                val ceHeat = (row.ce?.chgOi.fin().coerceAtLeast(0.0) / maxAdd).toFloat().coerceIn(0f, 1f)
                 drawRect(
                     Color(0xFF16A34A).copy(alpha = 0.25f + 0.75f * peHeat),
                     Offset(mid - labelW / 2 - peLen, top + pad), Size(peLen, rh - 2 * pad),
@@ -2509,3 +2511,7 @@ private fun DriversTable(ix: IndexDrivers) {
         }
     }
 }
+
+
+/** A safe number for drawing: missing, NaN or infinite values become 0. */
+private fun Double?.fin(): Double = if (this != null && this.isFinite()) this else 0.0
