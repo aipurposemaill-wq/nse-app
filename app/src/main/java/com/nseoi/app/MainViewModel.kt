@@ -108,8 +108,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val drivers: StateFlow<DriversUi> = _drivers.asStateFlow()
 
     private fun loadAiConfig() = AiConfig(
-        claudeKey = aiPrefs.getString("claudeKey", "") ?: "",
-        geminiKey = aiPrefs.getString("geminiKey", "") ?: "",
+        claudeKey = SecureStore.decrypt(aiPrefs.getString("claudeKey", "")),
+        geminiKey = SecureStore.decrypt(aiPrefs.getString("geminiKey", "")),
         providerA = aiPrefs.getString("provA", "gemini") ?: "gemini",
         modelA = aiPrefs.getString("modelA", "gemini-3.5-flash") ?: "gemini-3.5-flash",
         providerB = aiPrefs.getString("provB", "gemini") ?: "gemini",
@@ -117,8 +117,21 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         webSearch = aiPrefs.getBoolean("web", true),
     )
 
+    /** One-time upgrade: keys and PIN data saved in plain text by older versions are re-saved encrypted. */
+    private val secretsMigrated = run {
+        listOf("claudeKey", "geminiKey", "pinSalt", "pinHash").forEach { name ->
+            val v = aiPrefs.getString(name, "") ?: ""
+            if (v.isNotEmpty() && !SecureStore.isEncrypted(v)) {
+                val plain = SecureStore.decrypt(v)
+                if (plain.isNotEmpty()) aiPrefs.edit().putString(name, SecureStore.encrypt(plain)).apply()
+            }
+        }
+        true
+    }
+
     private val _ai = MutableStateFlow(AiUi(config = loadAiConfig(), hasPin = aiPrefs.contains("pinHash")))
     private var pinFails = 0
+    @Volatile private var foreground = true
     private var pinBlockedUntil = 0L
     val ai: StateFlow<AiUi> = _ai.asStateFlow()
     private val _screener = MutableStateFlow(ScreenerUi())
@@ -147,7 +160,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private fun startSectorsLoop() {
         sectorsLoop = viewModelScope.launch {
             while (isActive) {
-                loadSectors(indices = true, contracts = false)
+                if (foreground) loadSectors(indices = true, contracts = false)
                 val now = ZonedDateTime.now(IST)
                 val t = now.toLocalTime()
                 val live = now.dayOfWeek != DayOfWeek.SATURDAY && now.dayOfWeek != DayOfWeek.SUNDAY &&
@@ -283,7 +296,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             var first = true
             while (isActive) {
                 val s = _state.value.settings
-                if (first || (s.streaming && (!s.marketOnly || isMarketOpen() || isMcxOpen()))) {
+                if (!foreground && !first) {
+                    // app is in the background: skip this round to save battery and data
+                } else if (first || (s.streaming && (!s.marketOnly || isMarketOpen() || isMcxOpen()))) {
                     refreshAll(respectHours = !first && s.marketOnly)
                 } else {
                     _state.update { it.copy(status = if (!s.streaming) "Auto-refresh off" else "Market Closed") }
@@ -381,6 +396,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Called when the app goes to the background or comes back. Background polling pauses to save battery and data. */
+    fun setForeground(f: Boolean) {
+        val was = foreground
+        foreground = f
+        if (f && !was) {
+            refreshNow()
+            viewModelScope.launch { loadSectors(indices = true, contracts = false) }
+        }
+    }
+
     private fun hashPin(salt: String, pin: String): String {
         val md = java.security.MessageDigest.getInstance("SHA-256")
         return md.digest((salt + ":" + pin).toByteArray()).joinToString("") { "%02x".format(it) }
@@ -470,7 +495,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
         val salt = ByteArray(16).also { java.security.SecureRandom().nextBytes(it) }
         val saltText = android.util.Base64.encodeToString(salt, android.util.Base64.NO_WRAP)
-        aiPrefs.edit().putString("pinSalt", saltText).putString("pinHash", hashPin(saltText, pin)).apply()
+        aiPrefs.edit().putString("pinSalt", SecureStore.encrypt(saltText))
+            .putString("pinHash", SecureStore.encrypt(hashPin(saltText, pin))).apply()
         _ai.update { it.copy(hasPin = true, unlocked = true, pinMsg = null) }
     }
 
@@ -480,8 +506,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             _ai.update { it.copy(pinMsg = "Too many wrong tries. Wait " + ((pinBlockedUntil - now) / 1000 + 1) + " seconds.") }
             return
         }
-        val salt = aiPrefs.getString("pinSalt", "") ?: ""
-        if (hashPin(salt, pin) == aiPrefs.getString("pinHash", "")) {
+        val salt = SecureStore.decrypt(aiPrefs.getString("pinSalt", ""))
+        if (hashPin(salt, pin) == SecureStore.decrypt(aiPrefs.getString("pinHash", ""))) {
             pinFails = 0
             _ai.update { it.copy(unlocked = true, pinMsg = null) }
         } else {
@@ -500,7 +526,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun aiSaveConfig(c: AiConfig) {
         aiPrefs.edit()
-            .putString("claudeKey", c.claudeKey.trim()).putString("geminiKey", c.geminiKey.trim())
+            .putString("claudeKey", SecureStore.encrypt(c.claudeKey.trim()))
+            .putString("geminiKey", SecureStore.encrypt(c.geminiKey.trim()))
             .putString("provA", c.providerA).putString("modelA", c.modelA.trim())
             .putString("provB", c.providerB).putString("modelB", c.modelB.trim())
             .putBoolean("web", c.webSearch).apply()

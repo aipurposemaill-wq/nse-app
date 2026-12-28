@@ -9,6 +9,7 @@ import android.widget.Toast
 import android.net.Uri
 import android.graphics.Paint
 import android.os.Bundle
+import androidx.lifecycle.ViewModelProvider
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.Canvas
@@ -113,6 +114,16 @@ class MainActivity : ComponentActivity() {
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) { AppRoot() }
             }
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        ViewModelProvider(this)[MainViewModel::class.java].setForeground(true)
+    }
+
+    override fun onStop() {
+        super.onStop()
+        ViewModelProvider(this)[MainViewModel::class.java].setForeground(false)
     }
 }
 
@@ -225,7 +236,7 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
 
     Column(Modifier.fillMaxSize()) {
         Text(
-            "📈 NSE Option Chain Analytics  v4.7", fontSize = 18.sp, fontWeight = FontWeight.Bold,
+            "📈 NSE Option Chain Analytics  v4.8", fontSize = 18.sp, fontWeight = FontWeight.Bold,
             modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 6.dp),
         )
         ScrollableTabRow(selectedTabIndex = tab, edgePadding = 8.dp) {
