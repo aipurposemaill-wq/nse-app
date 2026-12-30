@@ -13,6 +13,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -69,6 +70,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
@@ -230,17 +232,18 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
     val mcxList by vm.mcxList.collectAsState()
     val scr by vm.screener.collectAsState()
     val aiUi by vm.ai.collectAsState()
+    val oih by vm.oih.collectAsState()
     val drivers by vm.drivers.collectAsState()
     var market by rememberSaveable { mutableStateOf(if (isMarketOpen()) "NSE" else if (isMcxOpen()) "MCX" else "NSE") }
     var tab by rememberSaveable { mutableIntStateOf(0) }
 
     Column(Modifier.fillMaxSize()) {
         Text(
-            "📈 NSE Option Chain Analytics  v4.8", fontSize = 18.sp, fontWeight = FontWeight.Bold,
+            "📈 NSE Option Chain Analytics  v5.0", fontSize = 18.sp, fontWeight = FontWeight.Bold,
             modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 6.dp),
         )
         ScrollableTabRow(selectedTabIndex = tab, edgePadding = 8.dp) {
-            listOf("Dashboard", "Intraday", "Sectors", "Screener", "AI", "Settings").forEachIndexed { i, t ->
+            listOf("Dashboard", "Intraday", "Sectors", "Screener", "OIH", "AI", "Settings").forEachIndexed { i, t ->
                 Tab(selected = tab == i, onClick = { tab = i }, text = { Text(t) })
             }
         }
@@ -249,7 +252,8 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
             1 -> IntradayScreen(st, sec.all, drivers, vm::loadDrivers)
             2 -> SectorsScreen(sec, scr.oi, vm::refreshSectorsNow, vm::pickIndex)
             3 -> ScreenerScreen(scr, vm::scanStocks, vm::setCriteria, vm::loadPcr, vm::loadNews)
-            4 -> AiScreen(
+            4 -> OihScreen(oih, vm::refreshOihNow, vm::checkBhav)
+            5 -> AiScreen(
                 aiUi, vm::aiSaveConfig, vm::aiReview, vm::aiSecondOpinion, vm::aiSuggest, vm::aiPrepareFix,
                 vm::aiToggle, vm::aiClearSelection, vm::aiSaveFixed,
                 vm::adminSetPin, vm::adminUnlock, vm::adminLock,
@@ -2526,3 +2530,283 @@ private fun DriversTable(ix: IndexDrivers) {
 
 /** A safe number for drawing: missing, NaN or infinite values become 0. */
 private fun Double?.fin(): Double = if (this != null && this.isFinite()) this else 0.0
+
+
+// ------------------------------------------------------------------ OIH tab (daily OI history)
+private val OIH_RANGES = listOf("MONTH" to "This month", "7D" to "7D", "15D" to "15D", "1M" to "1M", "2M" to "2M", "3M" to "3M")
+private val OIH_BLUE = Color(0xFF2563EB)
+
+private fun fmtUpdated(ms: Long): String =
+    if (ms <= 0L) "never"
+    else java.time.ZonedDateTime.ofInstant(java.time.Instant.ofEpochMilli(ms), IST)
+        .format(java.time.format.DateTimeFormatter.ofPattern("dd-MMM HH:mm", Locale.ENGLISH)) + " IST"
+
+@Composable
+fun OihScreen(ui: OihUi, onRefresh: () -> Unit, onCheck: () -> Unit) {
+    var sym by rememberSaveable { mutableStateOf("NIFTY") }
+    var range by rememberSaveable { mutableStateOf("MONTH") }
+    var showTable by rememberSaveable { mutableStateOf(false) }
+    val today = ZonedDateTime.now(IST).toLocalDate()
+    val start = oiRangeStart(range, today)
+    val rows = (ui.series[sym] ?: emptyList()).filter { !it.date.isBefore(start) }
+    LazyColumn(
+        Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("OI history  ·  NSE indices", fontWeight = FontWeight.SemiBold)
+                    Text("Last updated: ${fmtUpdated(ui.updatedMs)}", fontSize = 11.sp, color = GRAY)
+                }
+                Button(onClick = onRefresh, enabled = !ui.busy) { Text(if (ui.busy) "Loading…" else "Refresh Now") }
+            }
+        }
+        if (ui.busy) {
+            item {
+                Column {
+                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                    Text("Reading option chains ${ui.done} of ${ui.total}…", fontSize = 11.sp, color = GRAY, modifier = Modifier.padding(top = 4.dp))
+                }
+            }
+        }
+        if (ui.error != null) item { Text("Could not read: ${ui.error}", fontSize = 11.sp, color = RED) }
+        item { OihSummary(ui) }
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    ui.symbols.forEach { s -> Choice(s, sym == s) { sym = s } }
+                }
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OIH_RANGES.forEach { (k, label) -> Choice(label, range == k) { range = k } }
+                }
+            }
+        }
+        item { OihChartCard(sym, rows) }
+        if (rows.isNotEmpty()) {
+            item {
+                OutlinedButton(onClick = { showTable = !showTable }, modifier = Modifier.fillMaxWidth()) {
+                    Text(if (showTable) "Hide daily table" else "Show daily table (${rows.size} days)")
+                }
+            }
+            if (showTable) item { OihTable(rows) }
+        }
+        item {
+            Card(
+                Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            ) {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("NSE history check", fontWeight = FontWeight.SemiBold)
+                    Text(
+                        "NSE publishes a daily file with the open interest of every contract. This button looks for it and shows what it " +
+                            "contains, without saving anything. Until it is confirmed, history is built from your own refreshes.",
+                        fontSize = 10.sp, color = GRAY,
+                    )
+                    OutlinedButton(onClick = onCheck, enabled = !ui.checking) {
+                        Text(if (ui.checking) "Checking…" else "Check NSE history availability")
+                    }
+                    if (ui.check != null) Text(ui.check, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                }
+            }
+        }
+        item {
+            Text(
+                "Saved on this phone in a small database, so it works offline. The current month and the two months before it are kept; " +
+                    "older days are deleted automatically. One record is kept per day, index and expiry. It is updated at each refresh, so the " +
+                    "last refresh of the day is what stays. OI is for the nearest expiry, in contracts as shown on the Dashboard. " +
+                    "Automatic refresh follows your Settings. All times are IST. Not financial advice.",
+                fontSize = 10.sp, color = GRAY,
+            )
+        }
+    }
+}
+
+@Composable
+private fun OihSummary(ui: OihUi) {
+    val w = listOf(1.9f, 1.1f, 1.1f, 1.2f, 0.8f)
+    Card(
+        Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+    ) {
+        Column(Modifier.padding(12.dp)) {
+            Text("Latest saved OI  ·  all indices", fontWeight = FontWeight.SemiBold)
+            Text("CE = calls, PE = puts, change = today's change in OI (lakh)", fontSize = 10.sp, color = GRAY)
+            Spacer(Modifier.height(6.dp))
+            ColoredRow(
+                listOf("INDEX", "CE OI", "PE OI", "OI CHG", "PCR"),
+                List(5) { Color.Unspecified }, w, true, Color(0x22808080),
+            )
+            ui.symbols.forEach { s ->
+                val d = ui.latest[s]
+                Row(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
+                    Text(
+                        nameWithValue(s, d?.let { fmtDate(it.date) }, GRAY, 8.sp),
+                        Modifier.weight(w[0]), fontSize = 10.sp, fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(if (d == null) "-" else lakh(d.ceOi), Modifier.weight(w[1]), fontSize = 10.sp, textAlign = TextAlign.End, color = RED)
+                    Text(if (d == null) "-" else lakh(d.peOi), Modifier.weight(w[2]), fontSize = 10.sp, textAlign = TextAlign.End, color = GREEN)
+                    Text(
+                        if (d == null) "-" else arrow(d.totalChg) + " " + lakhS(d.totalChg), Modifier.weight(w[3]),
+                        fontSize = 10.sp, textAlign = TextAlign.End, color = if (d == null) GRAY else arrowColor(d.totalChg),
+                    )
+                    Text(if (d == null) "-" else f2(d.pcr), Modifier.weight(w[4]), fontSize = 10.sp, textAlign = TextAlign.End)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun OihChartCard(sym: String, rows: List<OiDay>) {
+    var sel by remember(rows) { mutableIntStateOf(rows.lastIndex.coerceAtLeast(0)) }
+    val textArgb = MaterialTheme.colorScheme.onSurface.toArgb()
+    Card(
+        Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+    ) {
+        Column(Modifier.padding(12.dp)) {
+            Text("$sym  ·  daily open interest", fontWeight = FontWeight.SemiBold)
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(top = 4.dp)) {
+                Text("■ CE OI", fontSize = 11.sp, color = RED)
+                Text("■ PE OI", fontSize = 11.sp, color = GREEN)
+                Text("● PCR", fontSize = 11.sp, color = OIH_BLUE)
+            }
+            if (rows.isEmpty()) {
+                Text(
+                    "No saved data for $sym in this range yet. A record is saved at every refresh while the app runs on trading days, " +
+                        "so the chart fills up day by day. Tap Refresh Now to save today's values.",
+                    fontSize = 12.sp, color = GRAY, modifier = Modifier.padding(top = 8.dp),
+                )
+            } else {
+                val n = rows.size
+                val chartW = maxOf(320.dp, 26.dp * n)
+                Box(Modifier.fillMaxWidth().padding(top = 8.dp).horizontalScroll(rememberScrollState())) {
+                    Canvas(
+                        Modifier.width(chartW).height(360.dp).pointerInput(n) {
+                            detectTapGestures { off ->
+                                sel = (off.x / (size.width.toFloat() / n)).toInt().coerceIn(0, n - 1)
+                            }
+                        },
+                    ) {
+                        val gw = size.width / n
+                        val barW = gw * 0.34f
+                        val y1 = 16.dp.toPx()
+                        val h1 = 134.dp.toPx()
+                        val base1 = y1 + h1
+                        val top2 = base1 + 24.dp.toPx()
+                        val h2 = 70.dp.toPx()
+                        val base2 = top2 + h2
+                        val top3 = base2 + 24.dp.toPx()
+                        val h3 = 70.dp.toPx()
+                        val axis = Color(0x66808080)
+                        val picked = sel.coerceIn(0, n - 1)
+                        drawRect(Color(0x22808080), Offset(picked * gw, 0f), Size(gw, size.height))
+
+                        // panel 1: CE OI (red) and PE OI (green)
+                        val maxOi = rows.maxOf { maxOf(it.ceOi.fin(), it.peOi.fin()) }.coerceAtLeast(1.0)
+                        drawLine(axis, Offset(0f, base1), Offset(size.width, base1), 1.dp.toPx())
+                        rows.forEachIndexed { i, r ->
+                            val x0 = i * gw + gw / 2
+                            val ch = (r.ceOi.fin() / maxOi * h1).toFloat()
+                            val ph = (r.peOi.fin() / maxOi * h1).toFloat()
+                            drawRect(RED, Offset(x0 - barW, base1 - ch), Size(barW, ch))
+                            drawRect(GREEN, Offset(x0, base1 - ph), Size(barW, ph))
+                        }
+
+                        // panel 2: change in OI (up = added, down = reduced)
+                        val mid2 = top2 + h2 / 2
+                        val maxChg = rows.maxOf { maxOf(kotlin.math.abs(it.ceChg.fin()), kotlin.math.abs(it.peChg.fin())) }.coerceAtLeast(1.0)
+                        drawLine(axis, Offset(0f, mid2), Offset(size.width, mid2), 1.dp.toPx())
+                        rows.forEachIndexed { i, r ->
+                            val x0 = i * gw + gw / 2
+                            val ch = (r.ceChg.fin() / maxChg * (h2 / 2)).toFloat()
+                            val ph = (r.peChg.fin() / maxChg * (h2 / 2)).toFloat()
+                            drawRect(RED, Offset(x0 - barW, if (ch >= 0f) mid2 - ch else mid2), Size(barW, kotlin.math.abs(ch)))
+                            drawRect(GREEN, Offset(x0, if (ph >= 0f) mid2 - ph else mid2), Size(barW, kotlin.math.abs(ph)))
+                        }
+
+                        // panel 3: PCR trend, grey line = 1.0
+                        val pcrs = rows.map { r -> r.pcr?.takeIf { it.isFinite() } }
+                        val vals = pcrs.filterNotNull()
+                        if (vals.isNotEmpty()) {
+                            val lo = minOf(vals.minOrNull() ?: 1.0, 1.0)
+                            val hi = maxOf(vals.maxOrNull() ?: 1.0, 1.0)
+                            val span = (hi - lo).coerceAtLeast(0.01)
+                            fun py(v: Double): Float = (top3 + h3 - ((v - lo) / span * h3)).toFloat()
+                            drawLine(axis, Offset(0f, py(1.0)), Offset(size.width, py(1.0)), 1.dp.toPx())
+                            var prev: Offset? = null
+                            pcrs.forEachIndexed { i, v ->
+                                if (v == null) {
+                                    prev = null
+                                } else {
+                                    val p = Offset(i * gw + gw / 2, py(v))
+                                    val q = prev
+                                    if (q != null) drawLine(OIH_BLUE, q, p, 2.dp.toPx())
+                                    drawCircle(OIH_BLUE, 3.dp.toPx(), p)
+                                    prev = p
+                                }
+                            }
+                        }
+
+                        drawIntoCanvas { c ->
+                            val cv = c.nativeCanvas
+                            val title = Paint().apply {
+                                color = textArgb; textSize = 10.sp.toPx(); isAntiAlias = true
+                                typeface = android.graphics.Typeface.DEFAULT_BOLD
+                            }
+                            val small = Paint().apply {
+                                color = textArgb; textSize = 9.sp.toPx(); textAlign = Paint.Align.CENTER; isAntiAlias = true
+                            }
+                            cv.drawText("Open interest (red = calls, green = puts)", 4.dp.toPx(), 11.dp.toPx(), title)
+                            cv.drawText("Change in OI (up = added, down = reduced)", 4.dp.toPx(), base1 + 16.dp.toPx(), title)
+                            cv.drawText("PCR (grey line = 1.0)", 4.dp.toPx(), base2 + 16.dp.toPx(), title)
+                            val step = maxOf(1, n / 10)
+                            rows.forEachIndexed { i, r ->
+                                if (i % step == 0 || i == n - 1) {
+                                    val d = r.date
+                                    val firstOfMonth = i == 0 || rows[i - 1].date.month != d.month
+                                    val label = if (firstOfMonth) d.dayOfMonth.toString() + " " + d.month.name.take(3) else d.dayOfMonth.toString()
+                                    cv.drawText(label, i * gw + gw / 2, top3 + h3 + 14.dp.toPx(), small)
+                                }
+                            }
+                        }
+                    }
+                }
+                val d = rows[sel.coerceIn(0, n - 1)]
+                Text("Tap a day on the chart to see its numbers. Swipe sideways to scroll.", fontSize = 10.sp, color = GRAY, modifier = Modifier.padding(top = 4.dp))
+                Text(fmtDate(d.date) + "  ·  expiry " + fmtDate(d.expiry), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 6.dp))
+                Text("CE OI ${lakh(d.ceOi)}  ·  PE OI ${lakh(d.peOi)}  ·  Total ${lakh(d.totalOi)}", fontSize = 12.sp)
+                Text("OI change: CE ${lakhS(d.ceChg)}  ·  PE ${lakhS(d.peChg)}  ·  Total ${lakhS(d.totalChg)}  ·  PCR ${f2(d.pcr)}", fontSize = 12.sp)
+                Text("Saved ${fmtUpdated(d.updatedMs)}", fontSize = 10.sp, color = GRAY)
+            }
+        }
+    }
+}
+
+@Composable
+private fun OihTable(rows: List<OiDay>) {
+    val w = listOf(1.3f, 1f, 1f, 1f, 1.1f, 0.7f)
+    Card(
+        Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+    ) {
+        Column(Modifier.padding(12.dp)) {
+            ColoredRow(
+                listOf("DATE", "CE OI", "PE OI", "TOTAL", "OI CHG", "PCR"),
+                List(6) { Color.Unspecified }, w, true, Color(0x22808080),
+            )
+            rows.reversed().forEach { d ->
+                ColoredRow(
+                    listOf(fmtDate(d.date), lakh(d.ceOi), lakh(d.peOi), lakh(d.totalOi), lakhS(d.totalChg), f2(d.pcr)),
+                    listOf(Color.Unspecified, RED, GREEN, Color.Unspecified, arrowColor(d.totalChg), Color.Unspecified),
+                    w,
+                )
+            }
+        }
+    }
+}

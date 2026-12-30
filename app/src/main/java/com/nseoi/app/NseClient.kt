@@ -260,6 +260,80 @@ class NseClient {
         return out
     }
 
+    suspend fun downloadBytes(url: String): ByteArray? = mutex.withLock {
+        if (warmedAt == 0L || System.currentTimeMillis() - warmedAt > 300_000L) safeWarmUp()
+        throttle()
+        try {
+            withContext(Dispatchers.IO) {
+                http.newCall(pageRequest(url)).execute().use { r -> if (r.code == 200) r.body?.bytes() else null }
+            }
+        } catch (e: IOException) {
+            null
+        }
+    }
+
+    /** Looks for NSE's official daily F&O file (open interest for every contract) and reports what it contains. */
+    suspend fun checkBhavcopy(): String {
+        val fmt = java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd")
+        var day = ZonedDateTime.now(IST).toLocalDate().minusDays(1)
+        val tried = ArrayList<String>()
+        var tries = 0
+        while (tries < 7) {
+            if (day.dayOfWeek != java.time.DayOfWeek.SATURDAY && day.dayOfWeek != java.time.DayOfWeek.SUNDAY) {
+                val url = "https://nsearchives.nseindia.com/content/fo/BhavCopy_NSE_FO_0_0_0_" + day.format(fmt) + "_F_0000.csv.zip"
+                val bytes = downloadBytes(url)
+                if (bytes != null) {
+                    return "File for " + day + " found (" + (bytes.size / 1024) + " KB).\n" + summarizeBhav(bytes)
+                }
+                tried.add(day.toString())
+            }
+            day = day.minusDays(1)
+            tries++
+        }
+        return "NSE's daily F&O file was not found at the expected address for: " + tried.joinToString(", ") +
+            ". Daily history will be built from your own refreshes instead."
+    }
+
+    private fun summarizeBhav(bytes: ByteArray): String {
+        val zis = java.util.zip.ZipInputStream(java.io.ByteArrayInputStream(bytes))
+        val entry = zis.nextEntry ?: return "The zip file was empty."
+        val reader = java.io.BufferedReader(java.io.InputStreamReader(zis, Charsets.UTF_8))
+        val first = reader.readLine() ?: return "The file had no header line."
+        val head = first.split(",").map { it.trim() }
+        val iTp = head.indexOf("FinInstrmTp")
+        val iSym = head.indexOf("TckrSymb")
+        val iExp = head.indexOf("XpryDt")
+        val iOpt = head.indexOf("OptnTp")
+        val iOi = head.indexOf("OpnIntrst")
+        val iLot = head.indexOf("NewBrdLotQty")
+        if (listOf(iTp, iSym, iExp, iOpt, iOi).any { it < 0 }) {
+            return "File " + entry.name + " found, but its columns differ from what I expected. First columns: " +
+                head.take(14).joinToString(", ")
+        }
+        val agg = java.util.TreeMap<String, DoubleArray>()
+        var lot = ""
+        var rows = 0
+        var line = reader.readLine()
+        while (line != null) {
+            rows++
+            val c = line.split(",")
+            if (c.size > iOi && c[iSym].trim() == "NIFTY" && c[iTp].trim() == "IDO") {
+                val a = agg.getOrPut(c[iExp].trim()) { DoubleArray(2) }
+                val oi = c[iOi].trim().toDoubleOrNull() ?: 0.0
+                when (c[iOpt].trim()) {
+                    "CE" -> { a[0] += oi }
+                    "PE" -> { a[1] += oi }
+                }
+                if (lot.isEmpty() && iLot >= 0 && c.size > iLot) lot = c[iLot].trim()
+            }
+            line = reader.readLine()
+        }
+        val nearest = agg.firstEntry() ?: return "File read (" + rows + " rows) but no NIFTY index options were found in it."
+        return "Rows in file: " + rows + ". NIFTY nearest expiry " + nearest.key + ": CE OI " +
+            String.format("%,.0f", nearest.value[0]) + ", PE OI " + String.format("%,.0f", nearest.value[1]) +
+            " (numbers exactly as in the file). Lot size column: " + (if (lot.isEmpty()) "not found" else lot) + "."
+    }
+
     private var indexCache: Pair<Long, List<IndexRow>>? = null
 
     /** All NSE indices (name, last, change, %change, P/E, P/B, dividend yield, advances/declines). */

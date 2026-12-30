@@ -150,11 +150,18 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val sectorsLock = Mutex()
     private var sectorsLoop: Job? = null
 
+    private val oiStore = OiStore(app)
+    private val _oih = MutableStateFlow(OihUi())
+    val oih: StateFlow<OihUi> = _oih.asStateFlow()
+    private val oihLastRec = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val oihFails = java.util.concurrent.ConcurrentHashMap<String, Int>()
+
     init {
         startLoop()
         startSectorsLoop()
         loadMcxList()
         viewModelScope.launch { fetchOi() }
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) { loadOihState() }
     }
 
     private fun startSectorsLoop() {
@@ -300,6 +307,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     // app is in the background: skip this round to save battery and data
                 } else if (first || (s.streaming && (!s.marketOnly || isMarketOpen() || isMcxOpen()))) {
                     refreshAll(respectHours = !first && s.marketOnly)
+                    refreshOih(respectHours = !first && s.marketOnly)
                 } else {
                     _state.update { it.copy(status = if (!s.streaming) "Auto-refresh off" else "Market Closed") }
                 }
@@ -477,6 +485,88 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             } finally {
                 _drivers.update { it.copy(busy = false) }
             }
+        }
+    }
+
+    // ------------------------------------------------------------ OIH: daily OI history
+    private fun loadOihState() {
+        oiStore.purgeBefore(oiRetentionCutoff(ZonedDateTime.now(IST).toLocalDate()))
+        val rows = oiStore.allRows()
+        val series = reduceDaily(rows)
+        val latest = series.mapValues { it.value.last() }
+        val upd = rows.maxOfOrNull { it.updatedMs } ?: 0L
+        _oih.update { it.copy(series = series, latest = latest, updatedMs = upd) }
+    }
+
+    /** Saves today's totals for an index. One record per day, index and expiry; the last refresh of the day is kept. */
+    private suspend fun recordOih(snap: Snapshot) {
+        val sym = snap.spec.symbol
+        if (snap.spec.market != "NSE" || sym !in SELECTABLE_INDICES) return
+        try {
+            val st = computeStats(snap.rows)
+            val day = parseDate(snap.nseTimestamp.take(11)) ?: run {
+                val now = ZonedDateTime.now(IST)
+                if (now.dayOfWeek == DayOfWeek.SATURDAY || now.dayOfWeek == DayOfWeek.SUNDAY) return
+                now.toLocalDate()
+            }
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                oiStore.upsert(OiDay(day, sym, snap.expiry, st.callOi, st.putOi, st.callChg, st.putChg, System.currentTimeMillis()))
+            }
+            oihLastRec[sym] = System.currentTimeMillis()
+            oihFails.remove(sym)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // a failed save must never disturb the dashboard
+        }
+    }
+
+    private suspend fun refreshOih(respectHours: Boolean) {
+        if (_oih.value.busy) return
+        if (respectHours && !isMarketOpen()) return
+        val now = System.currentTimeMillis()
+        val syms = SELECTABLE_INDICES.filter { (oihFails[it] ?: 0) < 3 && now - (oihLastRec[it] ?: 0L) > 90_000L }
+        if (syms.isEmpty()) return
+        _oih.update { it.copy(busy = true, error = null, done = 0, total = syms.size) }
+        val errs = ArrayList<String>()
+        try {
+            for ((i, sym) in syms.withIndex()) {
+                try {
+                    val snap = client.getOptionChain(InstrumentSpec(sym, null), "nearest")
+                    recordOih(snap)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    oihFails[sym] = (oihFails[sym] ?: 0) + 1
+                    errs.add(sym + ": " + (e.message ?: e.toString()))
+                }
+                _oih.update { it.copy(done = i + 1) }
+            }
+        } finally {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable + kotlinx.coroutines.Dispatchers.IO) { loadOihState() }
+            _oih.update { it.copy(busy = false, error = if (errs.isEmpty()) null else errs.joinToString("; ").take(300)) }
+        }
+    }
+
+    fun refreshOihNow() {
+        if (_oih.value.busy) return
+        oihFails.clear()
+        oihLastRec.clear()
+        viewModelScope.launch { refreshOih(false) }
+    }
+
+    fun checkBhav() {
+        if (_oih.value.checking) return
+        viewModelScope.launch {
+            _oih.update { it.copy(checking = true, check = null) }
+            val r = try {
+                client.checkBhavcopy()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                "Check failed: " + (e.message ?: e.toString())
+            }
+            _oih.update { it.copy(checking = false, check = r) }
         }
     }
 
@@ -812,6 +902,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             for (spec in specs.filter { !respectHours || (if (it.market == "MCX") isMcxOpen() else isMarketOpen()) }) {
                 try {
                     val snap = if (spec.market == "MCX") mcx.getChain(spec) else client.getOptionChain(spec, settings.expiryMode)
+                    if (spec.market == "NSE") recordOih(snap)
                     val histKey = "${spec.symbol} ${fmtDate(snap.expiry)}"
                     val hist = pcrHistory.getOrPut(histKey) { mutableListOf() }
                     val previous = hist.lastOrNull { it.first != snap.nseTimestamp }?.second
