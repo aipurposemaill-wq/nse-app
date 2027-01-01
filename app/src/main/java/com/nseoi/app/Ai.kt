@@ -59,6 +59,11 @@ data class AiUi(
     val hasPin: Boolean = false,
     val unlocked: Boolean = false,
     val pinMsg: String? = null,
+    val chat: List<ChatMsg> = emptyList(),
+    val chatBusy: Boolean = false,
+    val chatError: String? = null,
+    val goals: String = "",
+    val attachCode: Boolean = false,
 )
 
 const val REVIEW_SYSTEM = "You are a senior Android, Kotlin and Jetpack Compose engineer doing a careful code review. " +
@@ -317,6 +322,118 @@ class AiClient {
             }
         }
 
+    /** Multi-turn chat with the AI. Retries when the service is busy and then tries the fallback model. */
+    suspend fun chat(
+        cfg: AiConfig, provider: String, model: String, system: String, history: List<ChatMsg>,
+        fallbackModel: String? = null, onStatus: (String) -> Unit = {},
+    ): String {
+        val turns = mergeRoles(history)
+        val models = listOfNotNull(model, fallbackModel?.takeIf { it.isNotBlank() && it != model })
+        val waits = listOf(0L, 5_000L, 15_000L, 30_000L)
+        var last: AiBusyException? = null
+        for ((mi, m) in models.withIndex()) {
+            for ((attempt, w) in waits.withIndex()) {
+                if (w > 0) {
+                    onStatus("$m is busy. Waiting " + (w / 1000) + " seconds, then trying again (try " + (attempt + 1) + " of " + waits.size + ")…")
+                    delay(w)
+                }
+                try {
+                    return if (provider == "claude") chatClaude(cfg, m, system, turns) else chatGemini(cfg, m, system, turns)
+                } catch (e: AiBusyException) {
+                    last = e
+                }
+            }
+            if (mi < models.size - 1) onStatus("$m stayed busy. Switching to " + models[mi + 1] + "…")
+        }
+        throw IOException(
+            "The AI is busy right now (HTTP " + (last?.code ?: 0) + "). Please try again in a few minutes. " + (last?.message ?: ""),
+        )
+    }
+
+    private suspend fun chatGemini(cfg: AiConfig, model: String, system: String, turns: List<ChatMsg>): String =
+        withContext(Dispatchers.IO) {
+            val contents = JSONArray()
+            turns.forEach { m ->
+                contents.put(
+                    JSONObject().put("role", if (m.role == "user") "user" else "model")
+                        .put("parts", JSONArray().put(JSONObject().put("text", m.text))),
+                )
+            }
+            val body = JSONObject()
+                .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", system))))
+                .put("contents", contents)
+                .put("generationConfig", JSONObject().put("maxOutputTokens", 4000))
+            val req = Request.Builder()
+                .url("https://generativelanguage.googleapis.com/v1beta/models/" + model + ":generateContent")
+                .header("x-goog-api-key", cfg.geminiKey.trim())
+                .header("content-type", "application/json")
+                .post(body.toString().toRequestBody("application/json".toMediaType()))
+                .build()
+            http.newCall(req).execute().use { r ->
+                val text = r.body?.string() ?: ""
+                if (r.code != 200) {
+                    val msg = try {
+                        JSONObject(text).optJSONObject("error")?.optString("message")
+                    } catch (e: Exception) {
+                        null
+                    }
+                    val full = "AI request failed (HTTP " + r.code + "): " + (msg ?: text.take(200))
+                    if (isBusyCode(r.code)) throw AiBusyException(full, r.code)
+                    throw IOException(full)
+                }
+                val parts = JSONObject(text).optJSONArray("candidates")?.optJSONObject(0)?.optJSONObject("content")?.optJSONArray("parts")
+                    ?: throw IOException("Gemini returned no answer (it may have blocked the request)")
+                val sb = StringBuilder()
+                for (i in 0 until parts.length()) {
+                    val p = parts.optJSONObject(i) ?: continue
+                    if (!p.optBoolean("thought", false)) sb.append(p.optString("text"))
+                }
+                sb.toString()
+            }
+        }
+
+    private suspend fun chatClaude(cfg: AiConfig, model: String, system: String, turns: List<ChatMsg>): String =
+        withContext(Dispatchers.IO) {
+            val msgs = JSONArray()
+            turns.forEach { m ->
+                msgs.put(JSONObject().put("role", if (m.role == "user") "user" else "assistant").put("content", m.text))
+            }
+            val body = JSONObject().put("model", model).put("max_tokens", 4000).put("system", system).put("messages", msgs)
+            if (cfg.webSearch) {
+                body.put(
+                    "tools",
+                    JSONArray().put(JSONObject().put("type", "web_search_20250305").put("name", "web_search").put("max_uses", 3)),
+                )
+            }
+            val req = Request.Builder()
+                .url("https://api.anthropic.com/v1/messages")
+                .header("x-api-key", cfg.claudeKey.trim())
+                .header("anthropic-version", "2023-06-01")
+                .header("content-type", "application/json")
+                .post(body.toString().toRequestBody("application/json".toMediaType()))
+                .build()
+            http.newCall(req).execute().use { r ->
+                val text = r.body?.string() ?: ""
+                if (r.code != 200) {
+                    val msg = try {
+                        JSONObject(text).optJSONObject("error")?.optString("message")
+                    } catch (e: Exception) {
+                        null
+                    }
+                    val full = "AI request failed (HTTP " + r.code + "): " + (msg ?: text.take(200))
+                    if (isBusyCode(r.code)) throw AiBusyException(full, r.code)
+                    throw IOException(full)
+                }
+                val blocks = JSONObject(text).optJSONArray("content") ?: throw IOException("The AI reply had no content")
+                val sb = StringBuilder()
+                for (i in 0 until blocks.length()) {
+                    val b = blocks.optJSONObject(i) ?: continue
+                    if (b.optString("type") == "text") sb.append(b.optString("text"))
+                }
+                sb.toString()
+            }
+        }
+
     private suspend fun callClaude(cfg: AiConfig, model: String, system: String, user: String, web: Boolean, maxTokens: Int): String =
         withContext(Dispatchers.IO) {
             val body = JSONObject()
@@ -440,3 +557,78 @@ fun appSecondPrompt(): String =
         "\n\nThen check each point of the other review against the real code. For each point say agree, disagree or unsure with a " +
         "short reason, in plain simple English. After that, list any important problems the other review missed. " +
         "If you cannot open the links, tell me.\n\nTHE OTHER AI'S REVIEW:\n"
+
+// ------------------------------------------------------------ assistant chat
+data class ChatMsg(val role: String, val text: String, val ts: Long)
+
+/** Chat turns must alternate between user and AI, and start with the user. */
+fun mergeRoles(history: List<ChatMsg>): List<ChatMsg> {
+    val out = ArrayList<ChatMsg>()
+    for (m in history) {
+        if (m.text.isBlank()) continue
+        val last = out.lastOrNull()
+        if (last != null && last.role == m.role) {
+            out[out.size - 1] = ChatMsg(last.role, last.text + "\n\n" + m.text, m.ts)
+        } else {
+            out.add(m)
+        }
+    }
+    while (out.isNotEmpty() && out.first().role != "user") out.removeAt(0)
+    return out
+}
+
+fun chatSystem(goals: String): String {
+    val sb = StringBuilder()
+    sb.append("You are the personal AI assistant inside the Android app NSE Option Chain Analytics, talking with its owner. ")
+    sb.append("The owner is not a programmer. They are a retail trader and investor who has lost money for years and wants more discipline, ")
+    sb.append("clearer checkpoints before trades, and an app that helps them decide better. Today's date is ").append(java.time.LocalDate.now()).append(".\n\n")
+    sb.append("How to behave: be warm, direct and honest. Use plain simple English, short paragraphs and a few bullets. ")
+    sb.append("Think about the owner's ideas properly: say what is good, what is weak, and what to do next. ")
+    sb.append("Ask at most ONE clear follow-up question when you need to know more. Challenge weak assumptions politely. ")
+    sb.append("Keep replies under about 250 words unless the owner asks for more.\n\n")
+    sb.append("The app has these tabs:\n")
+    sb.append("- Dashboard: NSE and MCX option-chain analytics for chosen instruments (indices, stocks, commodities): open interest, change in OI, PCR, max pain, ")
+    sb.append("support and resistance, a bias label, an intraday OI change table, an OI heatmap and PCR gauge, strike table. Auto refresh.\n")
+    sb.append("- Intraday: what is driving Nifty 50 and Bank Nifty today (top 5 companies by weight and the index points each added) and per-instrument intraday sections.\n")
+    sb.append("- Sectors: sector index bar chart, all indices with live values, and top performers inside an index with futures OI change.\n")
+    sb.append("- Screener: scans F&O stocks from the NSE OI list. Filters: fundamentals (P/E, ROE, debt, growth), technicals (RSI, MACD, 200-day average, 52-week high), ")
+    sb.append("PCR, relative volume, sector strength, results dates, institutional holding, resistance, strength versus Nifty, Fibonacci, volume profile, VWAP, ")
+    sb.append("fair value gaps, liquidity sweeps, an estimated order-flow reading, delivery percentage and this month's news mood. Presets, plus an OI spurts list.\n")
+    sb.append("- OIH: daily OI history for NSE indices (CE OI, PE OI, change, PCR) saved on the phone, with date filters and interactive charts.\n")
+    sb.append("- AI: this assistant, a code review by two AIs, improvement ideas, and an approval flow that sends approved changes to Claude. It is admin-only.\n")
+    sb.append("- Settings: instruments, refresh interval, market-hours-only and expiry options.\n\n")
+    sb.append("Rules you must follow:\n")
+    sb.append("- You are not a financial advisor. Never tell the owner to buy or sell a specific security and never predict prices. ")
+    sb.append("Help with process instead: risk limits, checklists, journaling, position sizing ideas, and how to read the app's data and its limits. ")
+    sb.append("OI, PCR and max pain are indicators, not predictions.\n")
+    sb.append("- The app's data comes from free unofficial sources (NSE, Yahoo Finance, Google News, MCX) that can be delayed or break. Say so when it matters.\n")
+    sb.append("- When you suggest a new feature, say which tab it belongs to, what it would show, whether free data can support it, and the effort (small, medium or large).\n")
+    sb.append("- If the owner wants something built, tell them to tap 'Use as change request' under your reply.\n")
+    sb.append("- Do not invent features the app does not have. If you are unsure what the code does, say so; the owner can switch on 'Include my app code'.\n")
+    if (goals.isNotBlank()) {
+        sb.append("\nTHE OWNER'S GOALS AND NOTES:\n").append(goals.trim()).append("\n")
+    }
+    return sb.toString()
+}
+
+/** The app's source files as one block of text, for the AI to read. */
+fun codeContext(sources: Map<String, String>): String =
+    "\n\nTHE APP'S CURRENT CODE (read-only reference):\n" + sourceBlock(sources)
+
+/** A change request built from one assistant reply, ready to paste into Claude. */
+fun buildIdeaRequest(idea: String, userNote: String): String {
+    val sb = StringBuilder()
+    sb.append("I own an Android app (Kotlin, Jetpack Compose) called NSE Option Chain Analytics. ")
+    sb.append("The code is in my public GitHub repository aipurposemaill-wq/nse-app, in the folder app/src/main/java/com/nseoi/app. ")
+    sb.append("Please read the latest version of the files you need from GitHub first (for example ").append(RAW_BASE).append("MainActivity.kt), ")
+    sb.append("then make the change below.\n\n")
+    if (userNote.isNotBlank()) sb.append("MY OWN WORDS:\n").append(userNote.trim()).append("\n\n")
+    sb.append("THE IDEA I WANT (from my AI assistant):\n").append(idea.trim()).append("\n\n")
+    sb.append("RULES:\n")
+    sb.append("- I am not a programmer. Give me complete corrected files that are ready to upload, only the files that change.\n")
+    sb.append("- Keep every existing feature working. Make the smallest change that does the job.\n")
+    sb.append("- Check that the code will compile (imports, names, types) before you give it to me.\n")
+    sb.append("- Tell me in simple words what you changed, and which files to upload to the app folder on GitHub.\n")
+    sb.append("- If any part looks wrong or risky, tell me instead of changing it, and tell me the safe way.\n")
+    return sb.toString()
+}

@@ -35,6 +35,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.material3.Button
@@ -239,7 +240,7 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
 
     Column(Modifier.fillMaxSize()) {
         Text(
-            "📈 NSE Option Chain Analytics  v5.0", fontSize = 18.sp, fontWeight = FontWeight.Bold,
+            "📈 NSE Option Chain Analytics  v5.1", fontSize = 18.sp, fontWeight = FontWeight.Bold,
             modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 6.dp),
         )
         ScrollableTabRow(selectedTabIndex = tab, edgePadding = 8.dp) {
@@ -257,6 +258,7 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
                 aiUi, vm::aiSaveConfig, vm::aiReview, vm::aiSecondOpinion, vm::aiSuggest, vm::aiPrepareFix,
                 vm::aiToggle, vm::aiClearSelection, vm::aiSaveFixed,
                 vm::adminSetPin, vm::adminUnlock, vm::adminLock,
+                vm::aiSendChat, vm::aiClearChat, vm::aiSaveGoals, vm::aiSetAttach,
             )
             else -> SettingsScreen(st.settings, vm::applySettings)
         }
@@ -2010,12 +2012,18 @@ fun AiScreen(
     onSetPin: (String, String) -> Unit,
     onUnlock: (String) -> Unit,
     onLock: () -> Unit,
+    onChat: (String, String) -> Unit,
+    onClearChat: () -> Unit,
+    onSaveGoals: (String) -> Unit,
+    onAttach: (Boolean) -> Unit,
 ) {
     if (!ui.unlocked) {
         AdminGate(ui, onSetPin, onUnlock)
         return
     }
     var scope by rememberSaveable { mutableStateOf("ALL") }
+    var mode by rememberSaveable { mutableIntStateOf(0) }
+    var input by rememberSaveable { mutableStateOf("") }
     LazyColumn(
         Modifier.fillMaxSize(),
         contentPadding = PaddingValues(12.dp),
@@ -2027,7 +2035,13 @@ fun AiScreen(
                 OutlinedButton(onClick = onLock) { Text("Lock") }
             }
         }
-        item { NoKeyCard() }
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Choice("Assistant chat", mode == 0) { mode = 0 }
+                Choice("Code review & ideas", mode == 1) { mode = 1 }
+            }
+        }
+        if (mode == 1) item { NoKeyCard() }
         item { AiSetup(ui.config, onSave) }
         item {
             Column {
@@ -2041,6 +2055,50 @@ fun AiScreen(
                 }
             }
         }
+        if (mode == 0) {
+            item { GoalsCard(ui.goals, onSaveGoals) }
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Quick starts (tap one to fill the box, then edit it and send)", fontSize = 11.sp, color = GRAY)
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        CHAT_STARTS.forEach { (label, prompt) -> Choice(label, false) { input = prompt } }
+                    }
+                    OutlinedTextField(
+                        value = input, onValueChange = { input = it },
+                        label = { Text("Tell me your idea or question") },
+                        singleLine = false, maxLines = 6, modifier = Modifier.fillMaxWidth(),
+                    )
+                    SwitchRow("Include my app code in the next message (uses more of the free limit)", ui.attachCode, onAttach)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = { onChat(input, scope); input = "" },
+                            enabled = input.isNotBlank() && !ui.chatBusy,
+                        ) { Text(if (ui.chatBusy) "Thinking…" else "Send") }
+                        OutlinedButton(onClick = onClearChat, enabled = ui.chat.isNotEmpty() && !ui.chatBusy) { Text("Clear chat") }
+                    }
+                    if (ui.chatBusy) {
+                        LinearProgressIndicator(Modifier.fillMaxWidth())
+                        if (ui.status.isNotEmpty()) Text(ui.status, fontSize = 11.sp, color = GRAY)
+                    }
+                    if (ui.chatError != null) Text(ui.chatError, fontSize = 12.sp, color = RED)
+                }
+            }
+            val shown = ui.chat.reversed()
+            itemsIndexed(shown) { i, m ->
+                val note = shown.drop(i + 1).firstOrNull { it.role == "user" }?.text ?: ""
+                ChatBubble(m, note)
+            }
+            if (ui.chat.isEmpty()) {
+                item {
+                    Text(
+                        "Start with a quick start above, or type your own idea. I know every tab of the app, so ask about any of them. " +
+                            "Newest replies appear first, right under the box.",
+                        fontSize = 12.sp, color = GRAY,
+                    )
+                }
+            }
+        }
+        if (mode == 1) {
         item {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = { onReview(scope) }, enabled = !ui.busy, modifier = Modifier.fillMaxWidth()) {
@@ -2108,6 +2166,7 @@ fun AiScreen(
                     "and you upload the result yourself.",
                 fontSize = 11.sp, color = GRAY,
             )
+        }
         }
     }
 }
@@ -2806,6 +2865,96 @@ private fun OihTable(rows: List<OiDay>) {
                     listOf(Color.Unspecified, RED, GREEN, Color.Unspecified, arrowColor(d.totalChg), Color.Unspecified),
                     w,
                 )
+            }
+        }
+    }
+}
+
+// ------------------------------------------------------------------ AI assistant chat
+private val CHAT_STARTS = listOf(
+    "Ideas for every tab" to "Look at every tab of my app (Dashboard, Intraday, Sectors, Screener, OIH, AI, Settings) and suggest the 5 best improvements for my goals. Ask me one question if you need to know more.",
+    "What to build next?" to "Given my goals, what should I build or improve next in this app, in priority order? Be honest about effort and about what free data can really support.",
+    "Pre-trade checklist" to "Help me design a simple pre-trade checklist using what this app shows (OI, PCR, sector strength, news, risk). Ask me about my trading rules first.",
+    "Use OI and PCR better" to "Explain in simple words how I should and should not use OI, PCR and max pain from this app when planning an intraday trade, and what mistakes beginners make.",
+    "Check my idea" to "Here is my idea for the app: ",
+    "Dashboard" to "Think about the Dashboard tab. What would make it clearer and more useful for my goals?",
+    "Intraday" to "Think about the Intraday tab. What would make it clearer and more useful for my goals?",
+    "Sectors" to "Think about the Sectors tab. What would make it clearer and more useful for my goals?",
+    "Screener" to "Think about the Screener tab. Which filters matter most, which are noise, and what is missing for my goals?",
+    "OIH" to "Think about the OIH tab (daily OI history). What should I look for in it, and what else should it show?",
+    "Settings" to "Think about the Settings tab. What options would help me and what would be clutter?",
+)
+
+private fun cleanMd(t: String): String =
+    t.replace("**", "").replace("__", "").lines().joinToString("\n") { l ->
+        val s = l.trimStart()
+        when {
+            s.startsWith("* ") || s.startsWith("- ") -> "• " + s.drop(2)
+            s.startsWith("#") -> s.trimStart('#').trim()
+            else -> l
+        }
+    }
+
+@Composable
+private fun GoalsCard(goals: String, onSave: (String) -> Unit) {
+    var text by remember(goals) { mutableStateOf(goals) }
+    var open by rememberSaveable { mutableStateOf(goals.isBlank()) }
+    Card(
+        Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+    ) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("My goals and notes", fontWeight = FontWeight.SemiBold)
+                    Text(
+                        if (goals.isBlank()) "Tell the AI what you want to achieve. It reads this with every message."
+                        else "Saved. The AI reads this with every message.",
+                        fontSize = 10.sp, color = if (goals.isBlank()) RED else GREEN,
+                    )
+                }
+                OutlinedButton(onClick = { open = !open }) { Text(if (open) "Close" else "Edit") }
+            }
+            if (open) {
+                OutlinedTextField(
+                    value = text, onValueChange = { text = it },
+                    label = { Text("For example: stop losing money, max 3 trades a day, 1% risk per trade") },
+                    singleLine = false, maxLines = 8, modifier = Modifier.fillMaxWidth(),
+                )
+                Text(
+                    "This text is sent to the AI company (Google or Anthropic) together with your messages. " +
+                        "Do not put account numbers or other personal details here.",
+                    fontSize = 10.sp, color = GRAY,
+                )
+                Button(onClick = { onSave(text); open = false }) { Text("Save") }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChatBubble(m: ChatMsg, userNote: String) {
+    val ctx = LocalContext.current
+    val mine = m.role == "user"
+    Card(
+        Modifier.fillMaxWidth().padding(start = if (mine) 28.dp else 0.dp, end = if (mine) 0.dp else 28.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = if (mine) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
+        ),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+    ) {
+        Column(Modifier.padding(10.dp)) {
+            Text(if (mine) "You" else "AI assistant", fontSize = 10.sp, color = GRAY)
+            SelectionContainer {
+                Text(cleanMd(m.text), fontSize = 13.sp, modifier = Modifier.padding(top = 2.dp))
+            }
+            if (!mine) {
+                Row(Modifier.horizontalScroll(rememberScrollState()).padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = { copyRequest(ctx, buildIdeaRequest(m.text, userNote)); openClaude(ctx) }) {
+                        Text("Use as change request")
+                    }
+                }
             }
         }
     }

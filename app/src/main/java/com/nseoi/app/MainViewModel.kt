@@ -129,7 +129,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         true
     }
 
-    private val _ai = MutableStateFlow(AiUi(config = loadAiConfig(), hasPin = aiPrefs.contains("pinHash")))
+    private val _ai = MutableStateFlow(
+        AiUi(
+            config = loadAiConfig(), hasPin = aiPrefs.contains("pinHash"),
+            chat = loadChat(), goals = aiPrefs.getString("goals", "") ?: "",
+        ),
+    )
     private var pinFails = 0
     @Volatile private var foreground = true
     private var pinBlockedUntil = 0L
@@ -567,6 +572,74 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 "Check failed: " + (e.message ?: e.toString())
             }
             _oih.update { it.copy(checking = false, check = r) }
+        }
+    }
+
+    // ------------------------------------------------------------ AI assistant chat
+    private fun loadChat(): List<ChatMsg> = try {
+        val a = org.json.JSONArray(aiPrefs.getString("chat", "[]") ?: "[]")
+        (0 until a.length()).mapNotNull { i ->
+            a.optJSONObject(i)?.let { o -> ChatMsg(o.optString("r"), o.optString("t"), o.optLong("ts")) }
+        }
+    } catch (e: Exception) {
+        emptyList()
+    }
+
+    private fun persistChat() {
+        val arr = org.json.JSONArray()
+        _ai.value.chat.takeLast(40).forEach {
+            arr.put(org.json.JSONObject().put("r", it.role).put("t", it.text).put("ts", it.ts))
+        }
+        aiPrefs.edit().putString("chat", arr.toString()).apply()
+    }
+
+    fun aiSaveGoals(g: String) {
+        aiPrefs.edit().putString("goals", g.trim()).apply()
+        _ai.update { it.copy(goals = g.trim()) }
+    }
+
+    fun aiSetAttach(on: Boolean) {
+        _ai.update { it.copy(attachCode = on) }
+    }
+
+    fun aiClearChat() {
+        aiPrefs.edit().remove("chat").apply()
+        _ai.update { it.copy(chat = emptyList(), chatError = null) }
+    }
+
+    fun aiSendChat(text: String, scope: String) {
+        val msg = text.trim()
+        val cur = _ai.value
+        if (msg.isEmpty() || cur.chatBusy) return
+        val cfg = cur.config
+        if (keyOf(cfg, cfg.providerA).isBlank()) {
+            _ai.update { it.copy(chatError = "Save the API key for " + cfg.providerA + " first (AI settings above).") }
+            return
+        }
+        _ai.update { it.copy(chat = it.chat + ChatMsg("user", msg, System.currentTimeMillis()), chatBusy = true, chatError = null) }
+        viewModelScope.launch {
+            try {
+                var system = chatSystem(_ai.value.goals)
+                if (_ai.value.attachCode) {
+                    _ai.update { it.copy(status = "Reading your app's code from GitHub…") }
+                    val names = if (scope == "ALL") aiClient.files else listOf(scope)
+                    aiSources = aiClient.fetchSources(names)
+                    system += codeContext(aiSources)
+                }
+                val reply = aiClient.chat(
+                    cfg, cfg.providerA, cfg.modelA, system, _ai.value.chat.takeLast(20),
+                    if (cfg.providerB == cfg.providerA) cfg.modelB else null, { s -> aiStatus(s) },
+                )
+                _ai.update { it.copy(chat = it.chat + ChatMsg("ai", reply.trim(), System.currentTimeMillis()), attachCode = false) }
+                persistChat()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _ai.update { it.copy(chatError = e.message ?: e.toString()) }
+                persistChat()
+            } finally {
+                _ai.update { it.copy(chatBusy = false, status = "") }
+            }
         }
     }
 
